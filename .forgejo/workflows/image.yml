@@ -13,6 +13,8 @@ jobs:
     steps:
       - name: Check out the exact revision
         shell: sh
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
         run: |
           set -eu
           case "$GITHUB_SHA" in *[!0-9a-f]*|'') echo "Invalid commit SHA" >&2; exit 1;; esac

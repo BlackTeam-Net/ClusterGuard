@@ -10,6 +10,13 @@ SCRIPT = ROOT / ".forgejo/scripts/publish-image.sh"
 
 
 class PublishImageTest(unittest.TestCase):
+    def test_checkout_maps_automatic_token_context(self):
+        workflow = (ROOT / ".forgejo/workflows/image.yml").read_text()
+        checkout = workflow.split("- name: Check out the exact revision", 1)[1]
+        checkout = checkout.split("- name: Build and publish", 1)[0]
+        self.assertIn("FORGEJO_TOKEN: ${{ github.token }}", checkout)
+        self.assertIn('test -n "$FORGEJO_TOKEN"', checkout)
+
     def test_build_and_cleanup(self):
         self.run_pipeline()
 
