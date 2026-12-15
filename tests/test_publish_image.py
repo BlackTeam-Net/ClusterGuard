@@ -28,7 +28,13 @@ class PublishImageTest(unittest.TestCase):
     def test_failed_wait_still_cleans_up(self):
         self.run_pipeline(fail_wait=True)
 
-    def run_pipeline(self, fail_wait=False):
+    def test_bad_checksum_never_executes_kubectl(self):
+        self.run_pipeline(bad_checksum=True)
+
+    def test_failed_download_never_executes_kubectl(self):
+        self.run_pipeline(fail_download=True)
+
+    def run_pipeline(self, fail_wait=False, bad_checksum=False, fail_download=False):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             mock = path / "kubectl"
@@ -42,9 +48,20 @@ case " $* " in
 esac
 """)
             wget = path / "wget"
-            wget.write_text('#!/bin/sh\ncp "$MOCK_KUBECTL" "$3"\n')
+            wget.write_text("""#!/bin/sh
+test "$4" = https://dl.k8s.io/release/v1.33.4/bin/linux/amd64/kubectl || exit 1
+cp "$MOCK_KUBECTL" "$3"
+test "${MOCK_FAIL_DOWNLOAD:-0}" != 1
+""")
             checksum = path / "sha256sum"
-            checksum.write_text("#!/bin/sh\ncat > /dev/null\n")
+            checksum.write_text("""#!/bin/sh
+if [ "${MOCK_BAD_CHECKSUM:-0}" = 1 ]; then
+    exec /usr/bin/sha256sum "$@"
+fi
+read -r expected file
+test "$expected" = c2ba72c115d524b72aaee9aab8df8b876e1596889d2f3f27d68405262ce86ca1
+test -f "$file"
+""")
             for file in (mock, wget, checksum):
                 file.chmod(0o700)
             sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -61,8 +78,14 @@ esac
                 "MOCK_LOG": str(path / "calls"),
                 "MOCK_MANIFEST": str(path / "manifest"),
                 "MOCK_FAIL_WAIT": "1" if fail_wait else "0",
+                "MOCK_BAD_CHECKSUM": "1" if bad_checksum else "0",
+                "MOCK_FAIL_DOWNLOAD": "1" if fail_download else "0",
             }
             result = subprocess.run(["sh", str(SCRIPT)], cwd=ROOT, env=env, text=True, capture_output=True)
+            if bad_checksum or fail_download:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((path / "calls").exists(), "kubectl must not run after a download failure")
+                return
             calls = (path / "calls").read_text()
             manifest = (path / "manifest").read_text()
             self.assertIn("delete pod clusterguard-build-42-1", calls)
