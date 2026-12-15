@@ -92,4 +92,3 @@ triage objectives while omitting commands, Secret reads, workload logs, and
 remediation. The source repository did not declare a license in its root; the
 adaptation is included at the user's request. zsmith is MIT licensed; its
 copyright and license are reproduced in `LICENSES/zsmith-MIT.txt`.
-
