@@ -1,0 +1,69 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / ".forgejo/scripts/publish-image.sh"
+
+
+class PublishImageTest(unittest.TestCase):
+    def test_build_and_cleanup(self):
+        self.run_pipeline()
+
+    def test_failed_wait_still_cleans_up(self):
+        self.run_pipeline(fail_wait=True)
+
+    def run_pipeline(self, fail_wait=False):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            mock = path / "kubectl"
+            mock.write_text("""#!/bin/sh
+echo "$*" >> "$MOCK_LOG"
+case " $* " in
+  *" create -f - "*) cat > "$MOCK_MANIFEST" ;;
+  *" wait "*) test "${MOCK_FAIL_WAIT:-0}" != 1 ;;
+  *" exec -i "*) cat > /dev/null ;;
+  *" /busybox/cat "*) printf 'sha256:%064d' 0 ;;
+esac
+""")
+            wget = path / "wget"
+            wget.write_text('#!/bin/sh\ncp "$MOCK_KUBECTL" "$3"\n')
+            checksum = path / "sha256sum"
+            checksum.write_text("#!/bin/sh\ncat > /dev/null\n")
+            for file in (mock, wget, checksum):
+                file.chmod(0o700)
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            env = os.environ | {
+                "PATH": f"{path}:{os.environ['PATH']}",
+                "GITHUB_SHA": sha,
+                "GITHUB_RUN_ID": "42",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "REGISTRY_USERNAME": "test-user",
+                "REGISTRY_TOKEN": "test-secret",
+                "KUBERNETES_SERVICE_HOST": "kubernetes",
+                "KUBERNETES_SERVICE_PORT": "443",
+                "MOCK_KUBECTL": str(mock),
+                "MOCK_LOG": str(path / "calls"),
+                "MOCK_MANIFEST": str(path / "manifest"),
+                "MOCK_FAIL_WAIT": "1" if fail_wait else "0",
+            }
+            result = subprocess.run(["sh", str(SCRIPT)], cwd=ROOT, env=env, text=True, capture_output=True)
+            calls = (path / "calls").read_text()
+            manifest = (path / "manifest").read_text()
+            self.assertIn("delete pod clusterguard-build-42-1", calls)
+            self.assertNotIn("test-secret", calls + manifest + result.stdout + result.stderr)
+            self.assertIn("automountServiceAccountToken: false", manifest)
+            if fail_wait:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("/kaniko/executor", calls)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"tag sha-{sha}", result.stdout)
+                self.assertIn("@sha256:", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

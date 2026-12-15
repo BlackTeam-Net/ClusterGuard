@@ -1,0 +1,36 @@
+name: Build and publish image
+
+on:
+  push:
+    branches:
+      - main
+      - gjelenc-clusterguard-monitoring-agent
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out the exact revision
+        shell: sh
+        run: |
+          set -eu
+          case "$GITHUB_SHA" in *[!0-9a-f]*|'') echo "Invalid commit SHA" >&2; exit 1;; esac
+          test "${#GITHUB_SHA}" -eq 40
+          test -n "$FORGEJO_TOKEN"
+          git init -q "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://git.int.blackteam.net/.extraheader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$FORGEJO_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_VALUE_0
+          git fetch -q --depth=1 https://git.int.blackteam.net/BlackTeam.Net/ClusterGuard.git "$GITHUB_SHA"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build and publish
+        shell: sh
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: sh .forgejo/scripts/publish-image.sh

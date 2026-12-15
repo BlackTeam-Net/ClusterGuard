@@ -73,6 +73,9 @@ No image registry or publishing permissions are assumed. The container runs as
 UID/GID 10001, needs no writable filesystem, and uses the bundled skill under
 `/app/skills`. The jar similarly expects `skills/` in its working directory.
 
+Forgejo image publishing and GitOps consumption are described in
+[PIPELINE.md](PIPELINE.md).
+
 The upstream zsmith OpenAI client translates non-tool finish reasons to a normal
 end and reads full responses into memory. ClusterGuard uses a small bounded
 OpenAI-compatible adapter instead so that truncated replies and oversized or
