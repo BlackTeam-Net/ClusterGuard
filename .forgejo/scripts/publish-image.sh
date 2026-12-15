@@ -86,7 +86,7 @@ spec:
         memory: 512Mi
       limits:
         cpu: "2"
-        memory: 3Gi
+        memory: 2Gi
     volumeMounts:
     - name: workspace
       mountPath: /workspace

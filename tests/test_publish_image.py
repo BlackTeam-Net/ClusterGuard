@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -91,6 +92,13 @@ test -f "$file"
             self.assertIn("delete pod clusterguard-build-42-1", calls)
             self.assertNotIn("test-secret", calls + manifest + result.stdout + result.stderr)
             self.assertIn("automountServiceAccountToken: false", manifest)
+            memory_limit = re.search(
+                r"(?m)^\s+limits:\s*\n\s+cpu: [^\n]+\n\s+memory: ([0-9]+)(Mi|Gi)\s*$",
+                manifest,
+            )
+            self.assertIsNotNone(memory_limit, "build pod must set a container memory limit")
+            value, unit = memory_limit.groups()
+            self.assertLessEqual(int(value) * (1024 if unit == "Gi" else 1), 2048)
             if fail_wait:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("/kaniko/executor", calls)
