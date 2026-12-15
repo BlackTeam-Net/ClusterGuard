@@ -53,6 +53,19 @@ current-context: runner
 EOF
 kube() { "$tmp/kubectl" --kubeconfig="$tmp/kubeconfig" -n dev "$@"; }
 
+for verb in create get list watch delete; do
+    if ! kube auth can-i "$verb" pods --quiet --request-timeout=15s; then
+        echo "Cannot verify permission to $verb pods in dev; check runner RBAC and API access" >&2
+        exit 1
+    fi
+done
+for verb in get create; do
+    if ! kube auth can-i "$verb" pods --subresource=exec --quiet --request-timeout=15s; then
+        echo "Cannot verify permission to $verb pods/exec in dev; check runner RBAC and API access" >&2
+        exit 1
+    fi
+done
+
 kube create -f - <<EOF
 apiVersion: v1
 kind: Pod
