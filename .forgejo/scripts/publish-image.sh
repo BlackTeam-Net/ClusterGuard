@@ -28,7 +28,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 wget -q -O "$tmp/kubectl" https://dl.k8s.io/release/v1.33.4/bin/linux/amd64/kubectl
-printf '%s  %s\n' 4c8bde81a2c798470320fd7f152f1d6892515406d7962b76c37844cdf66b2062 "$tmp/kubectl" | sha256sum -c -
+printf '%s  %s\n' c2ba72c115d524b72aaee9aab8df8b876e1596889d2f3f27d68405262ce86ca1 "$tmp/kubectl" | sha256sum -c -
 chmod 700 "$tmp/kubectl"
 umask 077
 cat > "$tmp/kubeconfig" <<EOF
