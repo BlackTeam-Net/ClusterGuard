@@ -10,6 +10,11 @@ SCRIPT = ROOT / ".forgejo/scripts/publish-image.sh"
 
 
 class PublishImageTest(unittest.TestCase):
+    def test_workflow_only_triggers_on_main_push(self):
+        workflow = (ROOT / ".forgejo/workflows/image.yml").read_text()
+        trigger = workflow.split("\non:\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertEqual(trigger.strip(), "push:\n    branches:\n      - main")
+
     def test_checkout_maps_automatic_token_context(self):
         workflow = (ROOT / ".forgejo/workflows/image.yml").read_text()
         checkout = workflow.split("- name: Check out the exact revision", 1)[1]

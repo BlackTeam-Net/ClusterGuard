@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - gjelenc-clusterguard-monitoring-agent
 
 jobs:
   image:

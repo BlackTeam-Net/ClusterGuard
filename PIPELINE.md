@@ -1,7 +1,6 @@
 # Image publishing
 
-`.forgejo/workflows/image.yml` builds on pushes to `main` and
-`gjelenc-clusterguard-monitoring-agent`. It checks out the exact commit using the
+`.forgejo/workflows/image.yml` builds only on pushes to `main`. It checks out the exact commit using the
 short-lived Forgejo repository token, then creates a temporary Kaniko pod in
 `dev` to build the Dockerfile and push:
 
@@ -18,8 +17,8 @@ GitOps or deploy workloads.
 ## Setup
 
 1. Enable Actions on this repository and make the existing `ubuntu-latest:host`
-   runner available. Only trusted maintainers should push the two configured
-   branches: host-mode jobs share the runner's service account and filesystem.
+   runner available. Only trusted maintainers should push `main`: host-mode
+   jobs share the runner's service account and filesystem.
 2. In repository Actions secrets, set `REGISTRY_USERNAME` and `REGISTRY_TOKEN`
    to an organization-authorized publisher identity and a token with package
    write access. The automatic repository token is limited to repository
