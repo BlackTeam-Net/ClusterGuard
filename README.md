@@ -24,7 +24,7 @@ Run inside the cluster using its mounted service-account token and CA. Supply:
 | `LITELLM_HOST` | Required host: `litellm.int.blackteam.net`. |
 | `LITELLM_PORT` | Required port: `443`. |
 | `LITELLM_MODEL` | Required model alias: `openai/gpt-6-luna`. |
-| `LITELLM_API_KEY` | Required inference credential from the existing `ai/clusterguard-apikey` Secret. Its data key must be verified before wiring the deployment; do not use the management master key. |
+| `LITELLM_API_KEY` | Required inference credential from key `LITELLM_API_KEY` in the existing `ai/clusterguard-apikey` Secret; do not use the management master key. |
 
 The selected endpoint is `https://litellm.int.blackteam.net/v1/chat/completions`.
 The scheme must be set explicitly; there is no HTTP fallback. HTTPS uses the
@@ -32,8 +32,8 @@ JVM trust store and verifies the certificate and hostname. If the gateway
 uses a private CA, provide a JVM trust store containing that CA through standard
 JVM options; do not disable verification. HTTP is supported only when explicitly
 configured and does not encrypt credentials. Restrict network access to the
-Kubernetes API and the intended LiteLLM service. Verify the Secret data key and
-authentication before enabling the CronJob. The generated assessment is written to stdout;
+Kubernetes API and the intended LiteLLM service. Verify authentication before
+enabling the CronJob. The generated assessment is written to stdout;
 failures go to stderr with nonzero exit status. Cluster resource names, status,
 and the assessment may contain sensitive operational information: protect the
 LiteLLM service and access to container logs. The agent omits arbitrary
