@@ -35,13 +35,24 @@ class PublishImageTest(unittest.TestCase):
     def test_failed_download_never_executes_kubectl(self):
         self.run_pipeline(fail_download=True)
 
-    def run_pipeline(self, fail_wait=False, bad_checksum=False, fail_download=False):
+    def test_denied_permissions_stop_before_pod_creation(self):
+        for permission in ("create pods", "get pods/exec", "create pods/exec"):
+            with self.subTest(permission=permission):
+                self.run_pipeline(denied=permission)
+
+    def run_pipeline(self, fail_wait=False, bad_checksum=False, fail_download=False, denied=""):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             mock = path / "kubectl"
             mock.write_text("""#!/bin/sh
 echo "$*" >> "$MOCK_LOG"
 case " $* " in
+  *" auth can-i "*)
+    case " $* " in
+      *" auth can-i create pods --quiet "*) test "$MOCK_DENIED" != "create pods" ;;
+      *" auth can-i get pods --subresource=exec "*) test "$MOCK_DENIED" != "get pods/exec" ;;
+      *" auth can-i create pods --subresource=exec "*) test "$MOCK_DENIED" != "create pods/exec" ;;
+    esac ;;
   *" create -f - "*) cat > "$MOCK_MANIFEST" ;;
   *" wait "*) test "${MOCK_FAIL_WAIT:-0}" != 1 ;;
   *" exec -i "*) cat > /dev/null ;;
@@ -81,6 +92,7 @@ test -f "$file"
                 "MOCK_FAIL_WAIT": "1" if fail_wait else "0",
                 "MOCK_BAD_CHECKSUM": "1" if bad_checksum else "0",
                 "MOCK_FAIL_DOWNLOAD": "1" if fail_download else "0",
+                "MOCK_DENIED": denied,
             }
             result = subprocess.run(["sh", str(SCRIPT)], cwd=ROOT, env=env, text=True, capture_output=True)
             if bad_checksum or fail_download:
@@ -88,6 +100,12 @@ test -f "$file"
                 self.assertFalse((path / "calls").exists(), "kubectl must not run after a download failure")
                 return
             calls = (path / "calls").read_text()
+            if denied:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"permission to {denied} in dev", result.stderr)
+                self.assertNotIn("create -f -", calls)
+                self.assertFalse((path / "manifest").exists())
+                return
             manifest = (path / "manifest").read_text()
             self.assertIn("delete pod clusterguard-build-42-1", calls)
             self.assertNotIn("test-secret", calls + manifest + result.stdout + result.stderr)

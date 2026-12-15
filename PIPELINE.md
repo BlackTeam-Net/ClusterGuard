@@ -26,9 +26,9 @@ GitOps or deploy workloads.
    Authorized Integrations provide short-lived bearer credentials, but their
    compatibility with this Kaniko registry-login flow has not been verified.
    Never commit credentials or use the LiteLLM credential.
-3. Ensure the `forgejo-runner` service account can create, get, watch and delete
-   pods and create `pods/exec` in `dev`. The current runner's effective access
-   includes these operations. The job downloads checksum-pinned `kubectl`; the
+3. Ensure the `forgejo-runner` service account can create, get, list, watch and
+   delete pods and get and create `pods/exec` in `dev`. The job checks these
+   permissions before creating a build pod. The job downloads checksum-pinned `kubectl`; the
    runner and build pod need network access to the Kubernetes API, Forgejo,
    GitHub (pinned zsmith source), the Kaniko and base-image registries, and the
    Ubuntu package repositories.
