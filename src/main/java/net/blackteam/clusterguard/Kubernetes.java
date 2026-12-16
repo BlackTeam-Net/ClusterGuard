@@ -1,6 +1,7 @@
 package net.blackteam.clusterguard;
 
 import java.io.InputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -13,23 +14,41 @@ import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
+import net.blackteam.clusterguard.boundary.ClusterReadPort;
+import net.blackteam.clusterguard.control.LogRedactor;
+import net.blackteam.clusterguard.entity.LogCollection;
+import net.blackteam.clusterguard.entity.ReportConfig;
+import net.blackteam.clusterguard.entity.SuspiciousLog;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
-final class Kubernetes {
+public final class Kubernetes implements ClusterReadPort {
     static final int MAX_BYTES = 2_000_000;
     static final int MAX_ITEMS = 200;
     private static final Path ACCOUNT = Path.of("/var/run/secrets/kubernetes.io/serviceaccount");
     private final HttpClient client;
     private final URI base;
     private final String token;
+    private JSONArray latestPods;
+    private static final Pattern TIMESTAMPED_LINE = Pattern.compile(
+            "^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))\\s+(.*)$");
+    private static final Pattern SUSPICIOUS = Pattern.compile(
+            "(?i)\\b(error|fatal|panic|exception|traceback|failed|failure|denied|unauthori[sz]ed|timeout|timed out|connection refused|reset by peer|unhealthy|oomkilled|outofmemory|certificate verify|tls handshake)\\b");
+    private static final Pattern SAFE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,252}");
 
-    record Resource(String name, String path) {}
-    static final List<Resource> RESOURCES = List.of(
+    public record Resource(String name, String path) {}
+    public static final List<Resource> RESOURCES = List.of(
             new Resource("nodes", "/api/v1/nodes"),
             new Resource("pods", "/api/v1/pods"),
             new Resource("warningEvents", "/api/v1/events?fieldSelector=type%3DWarning"),
@@ -68,10 +87,200 @@ final class Kubernetes {
                 Files.readString(ACCOUNT.resolve("token")).trim());
     }
 
-    String snapshot() throws Exception {
+    public String snapshot() throws Exception {
+        return snapshot(80);
+    }
+
+    @Override
+    public String snapshot(ReportConfig config) throws Exception {
+        return snapshot(config.longhornUtilizationThresholdPercent());
+    }
+
+    private String snapshot(int longhornUtilizationThresholdPercent) throws Exception {
         var resources = new LinkedHashMap<String, JSONObject>();
         for (var resource : RESOURCES) resources.put(resource.name(), fetch(resource));
-        return HealthSnapshot.build(resources, Instant.now().toString());
+        latestPods = resources.get("pods").getJSONArray("items");
+        return HealthSnapshot.build(resources, Instant.now().toString(), longhornUtilizationThresholdPercent);
+    }
+
+    @Override
+    public LogCollection suspiciousLogs(ReportConfig config) throws Exception {
+        if (latestPods == null) throw new IllegalStateException("Collect the health snapshot before pod logs");
+        Instant end = Instant.now();
+        Instant start = end.minus(config.reportWindowHours(), ChronoUnit.HOURS);
+        var candidates = new ArrayList<PodLogs>();
+        for (int i = 0; i < latestPods.length(); i++) {
+            var pod = latestPods.getJSONObject(i);
+            var metadata = pod.getJSONObject("metadata");
+            String namespace = metadata.optString("namespace", "");
+            if (!config.logsInNamespace(namespace)) continue;
+            String name = metadata.optString("name", "");
+            if (!SAFE_NAME.matcher(namespace).matches() || !SAFE_NAME.matcher(name).matches()) continue;
+            String phase = pod.getJSONObject("status").optString("phase", "");
+            String created = metadata.optString("creationTimestamp", "");
+            if (phase.equals("Succeeded") && parseInstant(created).map(time -> time.isBefore(start)).orElse(false)) continue;
+            var containers = new HashSet<String>();
+            addContainerNames(pod.optJSONArray("containers"), containers);
+            addContainerNames(pod.optJSONArray("initContainers"), containers);
+            candidates.add(new PodLogs(namespace, name, containers.stream().sorted().toList()));
+        }
+        candidates.sort(Comparator.comparing(PodLogs::namespace).thenComparing(PodLogs::name));
+        int scopedPods = candidates.size();
+        int omittedPods = Math.max(0, scopedPods - config.maxLogPods());
+        var selectedPods = candidates.subList(0, Math.min(candidates.size(), config.maxLogPods()));
+        int omittedContainers = 0;
+        int inspectedContainers = 0;
+        int suspiciousRecords = 0;
+        int omittedRecords = 0;
+        int truncatedRecords = 0;
+        int unparseableRecords = 0;
+        int redactionDrops = 0;
+        int redactedRecords = 0;
+        int podsWithoutContainers = 0;
+        int failedContainers = 0;
+        int oversizedResponses = 0;
+        boolean timedOut = false;
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(config.logCollectionTimeoutSeconds());
+        var excerpts = new ArrayList<SuspiciousLog>();
+        int usedBytes = 2;
+        outer:
+        for (var pod : selectedPods) {
+            if (pod.containers().isEmpty()) {
+                podsWithoutContainers++;
+                continue;
+            }
+            int allowed = Math.min(pod.containers().size(), config.maxContainersPerPod());
+            omittedContainers += pod.containers().size() - allowed;
+            for (String container : pod.containers().subList(0, allowed)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    timedOut = true;
+                    break outer;
+                }
+                inspectedContainers++;
+                try {
+                    Duration timeout = Duration.ofNanos(Math.min(remaining, java.util.concurrent.TimeUnit.SECONDS.toNanos(10)));
+                    String content = readLog(pod, container, start, config, timeout);
+                    for (String line : content.split("\\R", -1)) {
+                        if (line.isBlank()) continue;
+                        Matcher matcher = TIMESTAMPED_LINE.matcher(line);
+                        if (!matcher.matches()) {
+                            unparseableRecords++;
+                            continue;
+                        }
+                        var timestamp = parseInstant(matcher.group(1));
+                        if (timestamp.isEmpty()) {
+                            unparseableRecords++;
+                            continue;
+                        }
+                        if (timestamp.get().isBefore(start) || timestamp.get().isAfter(end)) continue;
+                        String raw = matcher.group(2);
+                        if (!SUSPICIOUS.matcher(raw).find()) continue;
+                        suspiciousRecords++;
+                        var redacted = LogRedactor.redact(raw, config.sensitiveValues());
+                        if (redacted.isEmpty()) {
+                            redactionDrops++;
+                            omittedRecords++;
+                            continue;
+                        }
+                        if (redacted.get().truncated()) truncatedRecords++;
+                        if (redacted.get().redacted()) redactedRecords++;
+                        var record = new SuspiciousLog(timestamp.get(), pod.namespace(), pod.name(), container,
+                                redacted.get().text(), redacted.get().redacted(), redacted.get().truncated());
+                        int size = recordJson(record).toString().getBytes(StandardCharsets.UTF_8).length + 1;
+                        if (excerpts.size() >= config.maxSuspiciousRecords()
+                                || usedBytes + size > config.maxSuspiciousBytes()) {
+                            omittedRecords++;
+                            continue;
+                        }
+                        excerpts.add(record);
+                        usedBytes += size;
+                    }
+                } catch (HttpStatusException e) {
+                    failedContainers++;
+                } catch (java.net.http.HttpTimeoutException e) {
+                    failedContainers++;
+                    timedOut = true;
+                    break outer;
+                } catch (LogCappedException e) {
+                    oversizedResponses++;
+                } catch (IllegalStateException e) {
+                    if (e.getMessage() != null && e.getMessage().contains("size limit")) oversizedResponses++;
+                    else if (e.getMessage() != null && e.getMessage().contains("timed out")) {
+                        failedContainers++;
+                        timedOut = true;
+                        break outer;
+                    }
+                    else failedContainers++;
+                } catch (IOException e) {
+                    failedContainers++;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    timedOut = true;
+                    break outer;
+                }
+            }
+        }
+        return new LogCollection(scopedPods, selectedPods.size(), inspectedContainers, suspiciousRecords,
+                excerpts.size(), omittedPods, omittedContainers, omittedRecords, truncatedRecords,
+                unparseableRecords, redactionDrops, redactedRecords, podsWithoutContainers,
+                failedContainers, oversizedResponses, timedOut, excerpts);
+    }
+
+    private record PodLogs(String namespace, String name, List<String> containers) {}
+
+    private static void addContainerNames(JSONArray containers, Set<String> names) {
+        if (containers == null) return;
+        for (int i = 0; i < containers.length(); i++) {
+            String name = containers.getJSONObject(i).optString("name", "");
+            if (!name.isBlank() && SAFE_NAME.matcher(name).matches()) names.add(name);
+        }
+    }
+
+    private String readLog(PodLogs pod, String container, Instant start, ReportConfig config, Duration timeout)
+            throws IOException, InterruptedException {
+        String path = "/api/v1/namespaces/" + encodePath(pod.namespace()) + "/pods/" + encodePath(pod.name())
+                + "/log?container=" + encodeQuery(container) + "&sinceTime=" + encodeQuery(start.toString())
+                + "&timestamps=true&limitBytes=" + (config.maxBytesPerContainer() + 1);
+        var request = HttpRequest.newBuilder(base.resolve(path)).timeout(timeout)
+                .header("Authorization", "Bearer " + token).header("Accept", "text/plain").GET().build();
+        var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        try (var body = response.body()) {
+            if (response.statusCode() != 200) throw new HttpStatusException();
+            byte[] bytes = BoundedBody.read(body, config.maxBytesPerContainer() + 1, timeout);
+            if (bytes.length > config.maxBytesPerContainer()) throw new LogCappedException();
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static final class LogCappedException extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static String encodePath(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String encodeQuery(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static java.util.Optional<Instant> parseInstant(String value) {
+        try {
+            return java.util.Optional.of(Instant.parse(value));
+        } catch (java.time.format.DateTimeParseException e) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    private static JSONObject recordJson(SuspiciousLog log) {
+        return new JSONObject().put("timestamp", log.timestamp().toString()).put("namespace", log.namespace())
+                .put("pod", log.pod()).put("container", log.container()).put("excerpt", log.excerpt())
+                .put("redacted", log.redacted()).put("excerptTruncated", log.excerptTruncated());
+    }
+
+    private static final class HttpStatusException extends IOException {
+        private static final long serialVersionUID = 1L;
     }
 
     JSONObject fetch(Resource resource) throws Exception {
@@ -138,6 +347,7 @@ final class Kubernetes {
                 out.put("status", fields(status, "phase", "reason"));
                 out.put("conditions", selectArray(status, "conditions", "type", "status", "reason"));
                 out.put("containers", selectArray(status, "containerStatuses", "name", "ready", "restartCount", "started"));
+                out.put("initContainers", selectArray(status, "initContainerStatuses", "name", "ready", "restartCount", "started"));
             }
             case "warningEvents" -> {
                 out.put("event", fields(item, "type", "reason", "count", "firstTimestamp", "lastTimestamp", "eventTime"));
@@ -158,8 +368,11 @@ final class Kubernetes {
                 out.put("sync", fields(status == null ? null : status.optJSONObject("sync"), "status"));
                 out.put("health", fields(status == null ? null : status.optJSONObject("health"), "status"));
             }
-            case "volumes" -> out.put("status", fields(status, "state", "robustness", "currentNodeID", "actualSize"));
-            case "snapshots" -> out.put("status", fields(status, "readyToUse", "creationTime", "size"));
+            case "volumes" -> out.put("spec", fields(item.optJSONObject("spec"), "size"))
+                    .put("status", fields(status, "state", "robustness", "currentNodeID", "actualSize"))
+                    .put("pvc", fields(status == null ? null : status.optJSONObject("kubernetesStatus"), "namespace", "pvcName"));
+            case "snapshots" -> out.put("spec", fields(item.optJSONObject("spec"), "volume"))
+                    .put("status", fields(status, "readyToUse", "creationTime", "size", "restoreSize"));
             case "backups" -> out.put("status", fields(status, "phase", "startedAt", "stoppedAt"));
             default -> throw new IllegalArgumentException("Unknown resource type");
         }

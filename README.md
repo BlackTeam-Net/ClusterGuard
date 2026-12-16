@@ -1,127 +1,153 @@
 # ClusterGuard
 
-ClusterGuard performs one read-only k3s health assessment and exits. It uses
-zsmith's skill loader and JSON implementation with one OpenAI-compatible call
-to the configured **local** LiteLLM. It never uses an external LLM fallback.
-There is no interactive endpoint, shell, model-controlled tool execution,
-remediation, pod-log access, or Secret access.
+ClusterGuard is a one-shot, read-only k3s monitoring report agent using
+zsmith's skill loader and JSON implementation with JDK-only adapters. It
+collects a bounded Kubernetes snapshot, checks MinIO readiness, inspects
+bounded suspicious container-log excerpts from the last 24 hours, generates a
+Markdown report, sends it by SMTP, and exits. Boundary–Control–Entity
+separation is used for external ports, report orchestration, and domain data.
+There is no model-controlled tool loop, shell, `exec`, remediation, Secret
+access, or external LLM fallback.
 
-The fixed snapshot covers node conditions, pod readiness and restarts, warning
-event reasons, node and pod metrics, Argo CD applications, Longhorn volumes and
-snapshots, and CNPG backups. Completed pods are not automatically failures.
-It does not inspect Helm release Secrets, workload logs, desired Git manifests,
-or event messages. Consequently it cannot verify Helm release status or explain
-every failure; unavailable APIs and permissions fail the run rather than being
-silently treated as healthy.
+The fixed cluster snapshot covers node conditions, pod readiness and restarts,
+Warning event summaries, node and pod metrics, Argo CD applications, Longhorn
+volumes and snapshots, and CNPG backups. Completed pods are not failures merely
+because they are not running. It does not inspect Helm release Secrets, Git
+manifests, workload environment variables, or event messages.
 
-## Configuration and operation
+## Runtime configuration
 
-Run inside the cluster using its mounted service-account token and CA. Supply:
+Every endpoint, credential, recipient, behavior setting, and report option is
+read from environment variables. There are no embedded runtime credentials.
+Only `LOG_LLM_LOCAL_ROUTE_CONFIRMED` defaults to `false`; all other variables
+below are required.
 
-| Variable | Meaning |
+| Variables | Purpose and constraints |
 | --- | --- |
-| `LITELLM_SCHEME` | Required scheme: `https` for the selected gateway. |
-| `LITELLM_HOST` | Required host: `litellm.int.blackteam.net`. |
-| `LITELLM_PORT` | Required port: `443`. |
-| `LITELLM_MODEL` | Required model alias: `openai/gpt-6-luna`. |
-| `LITELLM_API_KEY` | Required inference credential from key `LITELLM_API_KEY` in the existing `ai/clusterguard-apikey` Secret; do not use the management master key. |
+| `LITELLM_SCHEME`, `LITELLM_HOST`, `LITELLM_PORT` | OpenAI-compatible endpoint origin. For the selected gateway use `https`, `litellm.int.blackteam.net`, `443`; certificate and hostname verification remain enabled. No downgrade/fallback. |
+| `LITELLM_MODEL`, `LITELLM_API_KEY` | Model alias `openai/gpt-6-luna` and inference credential. Inject the value from `ai/clusterguard-apikey`, key `LITELLM_API_KEY`; never use the LiteLLM management master key. The alias's backend locality has not been independently verified. |
+| `MODEL_MAX_OUTPUT_TOKENS`, `MODEL_MAX_REQUEST_BYTES`, `MODEL_MAX_RESPONSE_BYTES`, `MODEL_TIMEOUT_SECONDS` | Bound the one model request and response; ranges are 1–1200 tokens, 1 KiB–500 KiB, 1 KiB–250 KiB, and 10–180 seconds. |
+| `LOG_NAMESPACE_ALLOWLIST` | Comma-separated Kubernetes namespaces, or exactly `*` for all namespaces. The operator selected `*`; cluster-wide pod-log permission is broad and exposes all log contents to the process before filtering. |
+| `REPORT_WINDOW_HOURS` | Must be `24`. |
+| `LONGHORN_UTILIZATION_THRESHOLD_PERCENT` | 1–100; volume utilization at or above this value is a capacity finding. |
+| `LOG_MAX_PODS`, `LOG_MAX_CONTAINERS_PER_POD`, `LOG_MAX_BYTES_PER_CONTAINER` | Per-run collection bounds: 1–50 pods, 1–10 containers, 1–65,536 bytes per container. |
+| `LOG_MAX_SUSPICIOUS_RECORDS`, `LOG_MAX_SUSPICIOUS_BYTES`, `LOG_COLLECTION_TIMEOUT_SECONDS` | Bounds for selected model evidence and collection: 1–100 records, 1–32,768 bytes, 5–180 seconds. |
+| `LOG_LLM_LOCAL_ROUTE_CONFIRMED` | Set to `true` only after an operator verifies that the selected LiteLLM alias routes locally. Otherwise no log excerpts are sent to the model. The implementation cannot prove provider locality itself. |
+| `MINIO_HEALTH_URL`, `MINIO_TIMEOUT_SECONDS` | HTTP(S) readiness URL and timeout (1–20 seconds). The intended endpoint is `http://minio.home/minio/health/ready`. Only HTTP status is used: 2xx healthy, non-2xx unhealthy, transport/TLS/timeout unknown. `{}` or an empty body is not considered healthy evidence. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS_MODE`, `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP connection and credentials. Use `core.blackteam.net`, `465`, `implicit`; implicit TLS requires certificate and hostname verification. All fields are required; port 465 rejects STARTTLS mode. |
+| `SMTP_FROM`, `SMTP_TO`, `SMTP_MINIO_TO` | Sender, unified report recipients, and separate MinIO alert recipients. Addresses are environment-supplied and validated; recipients are never embedded in the image. |
+| `SMTP_TIMEOUT_SECONDS`, `REPORT_MAX_BYTES` | SMTP timeout (1–60 seconds) and report limit (1–262,144 bytes). |
+| `REPORT_SUBJECT_PREFIX`, `MINIO_SUBJECT_PREFIX` | Safe ASCII subject prefixes, each at most 100 characters. |
 
-The selected endpoint is `https://litellm.int.blackteam.net/v1/chat/completions`.
-The scheme must be set explicitly; there is no HTTP fallback. HTTPS uses the
-JVM trust store and verifies the certificate and hostname. If the gateway
-uses a private CA, provide a JVM trust store containing that CA through standard
-JVM options; do not disable verification. HTTP is supported only when explicitly
-configured and does not encrypt credentials. Restrict network access to the
-Kubernetes API and the intended LiteLLM service. Verify authentication before
-enabling the CronJob. The generated assessment is written to stdout;
-failures go to stderr with nonzero exit status. Cluster resource names, status,
-and the assessment may contain sensitive operational information: protect the
-LiteLLM service and access to container logs. The agent omits arbitrary
-annotations, event messages, environment variables, and workload log content.
-Resource text is untrusted and may contain prompt injection; the model has no
-tools, so it cannot execute instructions or alter the cluster, but its report
-still requires human review.
+Supply secret values through the deployment platform's secret-to-environment
+references, not manifests, image layers, command-line arguments, or logs. SMTP
+username and password must both be provided. No production SMTP credentials or
+recipients are included here.
 
-Grant `list` only on core `nodes`, `pods`, `events`; `metrics.k8s.io` `nodes`,
-`pods`; `argoproj.io` `applications`; `longhorn.io` `volumes`, `snapshots`;
-and `postgresql.cnpg.io` `backups`. No `get` on secrets, pods/log, pods/exec,
-or write verbs are required. The GitOps deployment is maintained separately.
-No live deployment or publication is performed by this repository.
+The expected scheduled run is daily at 06:00 UTC, matching the existing
+Homelab Daily Report workflow. Scheduling and deployment are managed separately
+in homelab-gitops; this repository does not run the workflow, send email, or
+deploy to the live cluster.
 
-Each list is paginated up to five pages of 200 objects. Each API page is limited
-to 2 MB, the serialized snapshot to 128,000 UTF-8 bytes, the full model request
-to 512 KB, and model output to 1,200 tokens and 256 KB. Requests and response reads
-have deadlines; unfinished pagination, exceeding a collection/request limit,
-or receiving an incomplete model reply is an error. ClusterGuard makes
-one model call per run. K8s list pages are not an atomic cluster-wide snapshot;
-event reasons are not proof of a current incident. Model output is a hypothesis,
-not an automated health guarantee.
+## Log handling and privacy
 
-The snapshot no longer concatenates every projected object until the model-input
-limit is exceeded. Every category includes a `summary` with exact `collected`,
-`retained`, `omitted`, `required`, and `signals` counts. All problem and unknown
-details are mandatory: node readiness/pressure, active pod readiness/restarts,
-warning events, non-healthy/non-synced applications, volume/snapshot issues, and
-unfinished/failed backups. Metrics for affected nodes/pods are also mandatory.
-Completed pods are routine, not failures. Missing health fields are unknown,
-not healthy. These conservative signals prioritize detail; they are not a
-replacement for diagnosis and do not establish severity or incident recency.
+The collector uses read-only `pods/log` API requests with a 24-hour `sinceTime`,
+timestamps, and byte limits. It inspects only the configured namespaces and
+selects records matching a deterministic suspicious-signal filter. Routine
+records are not eligible for model input. Candidate excerpts are redacted for
+configured credentials, common credentials, email addresses, IP addresses,
+phone numbers, and token-like strings; private-key blocks, URL userinfo, and
+opaque high-entropy records are discarded. Evidence is capped per container,
+pod, record, total bytes, and collection deadline. No raw excerpt is included
+in the report or application logs.
 
-Remaining space is shared round-robin across categories. Routine details are
-selected by namespace/name; metrics by descending summed memory, then CPU,
-then namespace/name. Metrics are absolute usage, not comparisons with resource
-limits or capacity. All collected objects contribute to the signal counts,
-including those whose details are omitted; metrics samples do not establish
-that unsampled workloads are within limits.
+Redaction is heuristic, not proof that sensitive information is removed from
+arbitrary logs. Any operator enabling forwarding accepts that residual risk.
+Log records are untrusted data and cannot change agent behavior. Collection
+failures, omitted pods/containers/records, truncation, parse failures, and
+redaction drops are counted in the report. Incomplete log coverage is explicitly
+not evidence of cluster health. If the route is unverified, the report states
+that excerpts were not sent to LiteLLM.
 
-Allowlisted text fields retain at most 256 UTF-16 code units without splitting
-a surrogate pair. Per-category `truncatedFields` counts every shortened value
-and omitted code unit by field path, across all collected objects; retained
-items also carry their own truncation counts. No arbitrary messages or
-annotations are added. `detailCoverage` is `partial` if any item detail or text
-was omitted. The prompt forbids a healthy conclusion with partial/unknown
-coverage, and stdout independently prefixes the model report with exact
-per-category omissions, unknown counts, and truncations so a model cannot
-silently mask incomplete evidence. If mandatory detail exceeds the byte
-budget or any mandatory object's text was shortened, assessment fails before
-calling the model with a category-only actionable error. Inspect those
-categories using an authorized read-only client and reduce historical
-retention or partition monitoring scope operationally; the agent does not
-silently discard findings or change cluster policy.
+The health snapshot is independently capped at 128,000 UTF-8 bytes. Every
+category reports exact collected, retained, omitted, required, signal, and
+truncation counts. Problem and unknown findings are retained before routine
+details; if required information cannot fit, report generation fails rather
+than silently dropping critical findings. List pagination, HTTP bodies, model
+requests/responses, and SMTP messages are bounded; partial or invalid model
+responses fail explicitly. Model commentary is a hypothesis, not a health
+guarantee.
+
+## Kubernetes and network access
+
+The application uses its in-cluster service account and API CA. Grant only:
+
+| API group | Resources | Verbs |
+| --- | --- | --- |
+| Core (`""`) | `nodes`, `pods`, `events` | `list` |
+| Core (`""`) | `pods/log` | `get` |
+| `metrics.k8s.io` | `nodes`, `pods` | `list` |
+| `argoproj.io` | `applications` | `list` |
+| `longhorn.io` | `volumes`, `snapshots` | `list` |
+| `postgresql.cnpg.io` | `backups` | `list` |
+
+Because all namespaces were selected, bind these permissions cluster-wide.
+There is no need for Kubernetes Secret reads, `pods/exec`, mutations, or
+privileged access. The process also needs DNS and outbound access to the
+Kubernetes API, the configured LiteLLM endpoint, MinIO health URL, and SMTP
+host/port. The existing in-cluster AI-to-Mailu network policy may block SMTP;
+the deployment must verify an allowed route to the configured endpoint rather
+than weakening policy. Connectivity failures are explicit and may prevent
+delivery.
+
+The Forgejo image workflow is documented in [PIPELINE.md](PIPELINE.md). It
+publishes commit-addressable images when `main` is updated; GitOps must consume
+the published immutable revision. Registry authentication and private-image
+pull access are configured outside the application.
+
+## Monitoring skills and provenance
+
+The bundled `skills/` directory contains separate read-only guidance for
+cluster nodes, pods, events, suspicious logs, Argo CD, Longhorn volumes and
+snapshots, CNPG backups, MinIO, Mailu, and memory/PVC reports. These are
+security-restricted adaptations of the homelab sources:
+
+- `.github/skills/k3s-health-check/SKILL.md`
+- `.github/skills/k3s-memory-usage-report/SKILL.md`
+- `.github/skills/longhorn-pvc-usage-report/SKILL.md`
+- `.github/skills/mailu-health-check/SKILL.md`
+- `.github/agents/gitops-triage.agent.md`
+- `.github/agents/mailu-health-triage.agent.md`
+- the `Homelab Daily Report` n8n workflow
+
+These sources were inspected read-only at homelab-gitops commit
+`d1e3c1a72fbdd477f57459f2b8f409206106fda8`; the referenced daily workflow is
+`a3BbZgOPw9ejq3EI` and was not executed or changed.
+
+Guidance that calls shell commands, reads Secrets, inspects queues or arbitrary
+logs, uses `exec`, changes cluster state, or remediates incidents is excluded.
+The installed workflow was inspected read-only; it is not modified or disabled.
+Each adapted skill records its source context. Hidden assistant/system
+instructions, credentials, and unrelated skills are not included.
 
 ## Build and test
 
-Java 25 and Git are required. `sh build.sh` fetches the pinned zsmith commit
+Java 25 and Git are required. `sh build.sh` fetches pinned zsmith commit
 `80391fd7d402f81a642ec71f10ed7cc1745bbc14` at build time and produces
-`build/clusterguard.jar`. To build without a network when that commit exists in
-a local read-only checkout, use:
+`build/clusterguard.jar`. To build/test offline when the commit exists in a
+local read-only checkout, run:
 
 ```sh
 ZSMITH_SOURCE=/path/to/zsmith sh test.sh
 ```
 
-`sh test.sh` also runs a local fake Kubernetes API and LiteLLM integration
-test. Build the image with `podman build -t clusterguard:local .` (or Docker).
-No image registry or publishing permissions are assumed. The container runs as
-UID/GID 10001, needs no writable filesystem, and uses the bundled skill under
-`/app/skills`. The jar similarly expects `skills/` in its working directory.
+Tests use local fake Kubernetes, MinIO, LiteLLM, and TLS SMTP endpoints; they
+do not contact the homelab, call a real model, or send email. Build the image
+with `podman build -t clusterguard:local .` (or Docker). The container runs as
+UID/GID 10001, needs no writable filesystem, and loads bundled skills from
+`/app/skills`.
 
-Forgejo image publishing and GitOps consumption are described in
-[PIPELINE.md](PIPELINE.md).
-
-The upstream zsmith OpenAI client translates non-tool finish reasons to a normal
-end and reads full responses into memory. ClusterGuard uses a small bounded
-OpenAI-compatible adapter instead so that truncated replies and oversized or
-stalled bodies fail explicitly. The zsmith skill loader is used directly;
-there is deliberately no model-controlled tool loop.
-
-## Monitoring guidance provenance
-
-The included skill is a security-restricted adaptation of the user's homelab
-`.github/skills/k3s-health-check/SKILL.md` and
-`.github/agents/gitops-triage.agent.md`, inspected at homelab-gitops commit
-`d1e3c1a72fbdd477f57459f2b8f409206106fda8`. It retains health-check and
-triage objectives while omitting commands, Secret reads, workload logs, and
-remediation. The source repository did not declare a license in its root; the
-adaptation is included at the user's request. zsmith is MIT licensed; its
-copyright and license are reproduced in `LICENSES/zsmith-MIT.txt`.
+The application uses zsmith's MIT-licensed skill loader and JSON library. Its
+upstream OpenAI client has unbounded response reads and does not reject all
+incomplete replies; ClusterGuard uses a small bounded OpenAI-compatible adapter
+instead and intentionally has no model-controlled tool execution.
