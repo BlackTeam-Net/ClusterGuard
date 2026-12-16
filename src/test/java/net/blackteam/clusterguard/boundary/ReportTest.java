@@ -96,6 +96,14 @@ final class ReportTest {
         var config = EnvironmentConfig.fromEnvironment(env);
         check(config.reportWindowHours() == 24 && config.longhornUtilizationThresholdPercent() == 80
                 && !config.localLogRouteConfirmed(), "safe defaults/window");
+        var maxBudget = new HashMap<>(env);
+        maxBudget.put("MODEL_MAX_OUTPUT_TOKENS", "8192");
+        check(EnvironmentConfig.fromEnvironment(maxBudget).modelMaxOutputTokens() == 8192,
+                "increased completion budget rejected");
+        maxBudget.put("MODEL_MAX_OUTPUT_TOKENS", "8193");
+        expectInvalid(maxBudget, "completion budget above safety cap accepted");
+        maxBudget.put("MODEL_MAX_OUTPUT_TOKENS", "0");
+        expectInvalid(maxBudget, "zero completion budget accepted");
         check(config.logNamespaces().equals(java.util.Set.of("mailu", "ai")), "namespace allowlist");
         var wildcard = new HashMap<>(env);
         wildcard.put("LOG_NAMESPACE_ALLOWLIST", "*");
@@ -278,16 +286,22 @@ final class ReportTest {
         check(deliveries.size() == 2, "verified route report not delivered");
 
         int sent = deliveries.size();
-        var incompleteModel = new DailyReport(cluster(fixture),
-                (endpoint, model, key, prompt, health, excerpts) ->
-                        LiteLlm.parseResponse("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"partial\"}}]}"
-                                .getBytes(StandardCharsets.UTF_8)), healthyMinio, mail);
-        try {
-            incompleteModel.run(config, "System prompt");
-            throw new AssertionError("incomplete model output accepted");
-        } catch (IllegalStateException expected) {
-            check(expected.getMessage().contains("output token limit"), "wrong incomplete model error");
-            check(deliveries.size() == sent, "partial assessment report was sent");
+        var increasedBudgetEnv = environment(port, false);
+        increasedBudgetEnv.put("MODEL_MAX_OUTPUT_TOKENS", "8192");
+        var increasedBudget = EnvironmentConfig.fromEnvironment(increasedBudgetEnv);
+        for (int used : new int[] {8191, 8192, 8193}) {
+            var incompleteModel = new DailyReport(cluster(fixture),
+                    (endpoint, model, key, prompt, health, excerpts) ->
+                            LiteLlm.parseResponse(("{\"choices\":[{\"finish_reason\":\"length\","
+                                    + "\"message\":{\"content\":\"partial\"}}],\"usage\":{\"completion_tokens\":"
+                                    + used + "}}").getBytes(StandardCharsets.UTF_8)), healthyMinio, mail);
+            try {
+                incompleteModel.run(increasedBudget, "System prompt");
+                throw new AssertionError("incomplete model output accepted");
+            } catch (IllegalStateException expected) {
+                check(expected.getMessage().contains("output token limit"), "wrong incomplete model error");
+                check(deliveries.size() == sent, "partial assessment report was sent");
+            }
         }
         var longModel = new DailyReport(cluster(fixture),
                 (endpoint, model, key, prompt, health, excerpts) -> "valid detail ".repeat(10000), healthyMinio, mail);
