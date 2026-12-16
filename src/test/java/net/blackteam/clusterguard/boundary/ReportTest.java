@@ -277,6 +277,44 @@ final class ReportTest {
                 "echoed log evidence was not replaced in the email report: " + enabledReport.markdown());
         check(deliveries.size() == 2, "verified route report not delivered");
 
+        int sent = deliveries.size();
+        var incompleteModel = new DailyReport(cluster(fixture),
+                (endpoint, model, key, prompt, health, excerpts) ->
+                        LiteLlm.parseResponse("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"partial\"}}]}"
+                                .getBytes(StandardCharsets.UTF_8)), healthyMinio, mail);
+        try {
+            incompleteModel.run(config, "System prompt");
+            throw new AssertionError("incomplete model output accepted");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("output token limit"), "wrong incomplete model error");
+            check(deliveries.size() == sent, "partial assessment report was sent");
+        }
+        var longModel = new DailyReport(cluster(fixture),
+                (endpoint, model, key, prompt, health, excerpts) -> "valid detail ".repeat(10000), healthyMinio, mail);
+        try {
+            longModel.run(config, "System prompt");
+            throw new AssertionError("oversized model output accepted");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("safe report text limit"), "wrong oversized assessment error");
+            check(deliveries.size() == sent, "clipped report was sent");
+        }
+        var unsafeModel = new DailyReport(cluster(fixture),
+                (endpoint, model, key, prompt, health, excerpts) ->
+                        "opaque abcdefghijklmnopqrstuvwxyz1234567890", healthyMinio, mail);
+        try {
+            unsafeModel.run(config, "System prompt");
+            throw new AssertionError("unsafe model output accepted");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("safety filter"), "wrong unsafe assessment error");
+            check(deliveries.size() == sent, "report sent with omitted unsafe assessment");
+        }
+        var longerModel = new DailyReport(cluster(fixture),
+                (endpoint, model, key, prompt, health, excerpts) -> "valid detail ".repeat(300), healthyMinio, mail);
+        var longerReport = longerModel.run(config, "System prompt");
+        check(longerReport.markdown().contains("valid detail ".repeat(300).trim()),
+                "model commentary was arbitrarily clipped at log excerpt limit");
+        check(deliveries.size() == sent + 1, "full assessment report was not sent");
+
         fixture.logMode().set(2);
         var failed = cluster(fixture);
         failed.snapshot();

@@ -82,6 +82,18 @@ requests/responses, and SMTP messages are bounded; partial or invalid model
 responses fail explicitly. Model commentary is a hypothesis, not a health
 guarantee.
 
+LiteLLM is called in non-streaming mode. Only a complete, nonempty text choice
+with `finish_reason: stop` is accepted; missing usage alone is not an error.
+Length/token-limit, content filtering, cancellation, unexpected tool calls,
+missing or unknown finish reasons, streamed responses, malformed/truncated
+JSON, empty content, timeouts, and response size limits fail without sending
+the unified report. Errors identify the category without printing the response
+or credentials. For an output-limit failure, inspect `MODEL_MAX_OUTPUT_TOKENS`
+and the model's reasoning-token budget without exceeding the configured safety
+cap of 1200; the actual provider route and finish reason must be verified
+separately. Oversized or safety-filtered commentary fails the report rather
+than being silently clipped or replaced.
+
 ## Kubernetes and network access
 
 The application uses its in-cluster service account and API CA. Grant only:

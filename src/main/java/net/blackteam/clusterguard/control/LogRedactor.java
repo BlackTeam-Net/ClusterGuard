@@ -31,6 +31,10 @@ public final class LogRedactor {
     private LogRedactor() {}
 
     public static Optional<Redacted> redact(String raw, List<String> knownSensitiveValues) {
+        return redact(raw, knownSensitiveValues, MAX_EXCERPT_CHARACTERS);
+    }
+
+    public static Optional<Redacted> redact(String raw, List<String> knownSensitiveValues, int maxCharacters) {
         if (PRIVATE_KEY.matcher(raw).find() || USERINFO.matcher(raw).find()) return Optional.empty();
         String text = ANSI.matcher(raw).replaceAll("");
         for (String secret : knownSensitiveValues) {
@@ -46,8 +50,8 @@ public final class LogRedactor {
         text = text.replaceAll("[\\p{Cntrl}&&[^\\t]]", " ").replaceAll("\\s+", " ").trim();
         if (OPAQUE.matcher(text).find()) return Optional.empty();
         if (text.isEmpty()) return Optional.empty();
-        boolean truncated = text.length() > MAX_EXCERPT_CHARACTERS;
-        if (truncated) text = text.substring(0, MAX_EXCERPT_CHARACTERS);
+        boolean truncated = text.length() > maxCharacters;
+        if (truncated) text = text.substring(0, maxCharacters);
         return Optional.of(new Redacted(text, !text.equals(raw), truncated));
     }
 }

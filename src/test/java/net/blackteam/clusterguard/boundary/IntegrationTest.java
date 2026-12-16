@@ -27,6 +27,7 @@ public class IntegrationTest {
     public static void main(String[] args) throws Exception {
         SnapshotTest.run();
         ReportTest.run();
+        LiteLlmTest.run();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var modelPayload = new AtomicReference<String>();
         var pages = new AtomicInteger();
