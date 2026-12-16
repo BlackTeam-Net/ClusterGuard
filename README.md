@@ -96,8 +96,13 @@ backend counts or translates reasoning tokens is provider-dependent and has
 not been verified for this route. A larger budget does not guarantee completion
 or fit within the provider's context/output limits, and may increase latency
 and resource use. If the limit is still reached, the unified report still
-fails rather than sending incomplete output. Oversized or safety-filtered
-commentary also fails rather than being silently clipped or replaced.
+fails rather than sending incomplete output. Commentary masks whole ambiguous
+long identifier/token spans and reports their count; it also redacts known
+credentials and common sensitive patterns. This is heuristic, not a guarantee
+against every possible secret or partial log echo. Private-key markers, URL
+userinfo, empty or oversized commentary fail without a unified email. Local
+filter errors identify the source and category only, never the matched content.
+The separate MinIO readiness alert may already have been sent.
 
 ## Kubernetes and network access
 

@@ -15,6 +15,10 @@ public final class MarkdownReport {
     public static String render(String snapshot, LogCollection logs, MinioHealth minio, String assessment,
                                 ReportConfig config, Instant generatedAt) {
         var data = new JSONObject(snapshot);
+        var observation = escapeMarkdown(minio.detail(), config.sensitiveValues(), logs, config.reportMaxBytes(),
+                "MinIO observation");
+        var commentary = escapeMarkdown(assessment, config.sensitiveValues(), logs, config.reportMaxBytes(),
+                "Model commentary");
         boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial()
                 || minio.state() == MinioHealth.State.UNKNOWN;
         var report = new StringBuilder("# ClusterGuard Daily Report\n\n")
@@ -36,7 +40,7 @@ public final class MarkdownReport {
         }
         report.append("\n## MinIO readiness\n\n")
                 .append("- Status: **").append(minio.state().name()).append("**\n")
-                .append("- Observation: ").append(escapeMarkdown(minio.detail(), config.sensitiveValues(), logs, config.reportMaxBytes())).append("\n\n")
+                .append("- Observation: ").append(observation.text()).append("\n\n")
                 .append("## Suspicious logs (last 24 hours)\n\n")
                 .append(logs.markdownSummary()).append('\n');
         if (config.localLogRouteConfirmed()) {
@@ -44,8 +48,12 @@ public final class MarkdownReport {
         } else {
             report.append("Suspicious excerpts were not sent to LiteLLM because local model routing is not confirmed.\n\n");
         }
-        report.append("## Model commentary\n\n")
-                .append(escapeMarkdown(assessment, config.sensitiveValues(), logs, config.reportMaxBytes()))
+        report.append("## Model commentary\n\n");
+        if (commentary.maskedOpaqueSpans() > 0) {
+            report.append("Ambiguous identifier/token spans masked: ")
+                    .append(commentary.maskedOpaqueSpans()).append(".\n\n");
+        }
+        report.append(commentary.text())
                 .append("\n\n---\n\n")
                 .append("Read-only assessment. Incomplete collection, omitted details, unknown signals, or model commentary must be independently verified.");
         String result = report.toString();
@@ -54,18 +62,32 @@ public final class MarkdownReport {
         return result;
     }
 
-    private static String escapeMarkdown(String text, List<String> secrets, LogCollection logs, int maxCharacters) {
-        String withoutExcerpts = text.replace(logs.modelEvidence(), "[log evidence omitted]");
+    private record SafeText(String text, int maskedOpaqueSpans) {}
+
+    private static SafeText escapeMarkdown(String text, List<String> secrets, LogCollection logs, int maxCharacters,
+                                           String source) {
+        if (text.length() > maxCharacters)
+            throw new IllegalStateException(source + " exceeds the safe report text limit; no report sent");
+        String withoutExcerpts = logs.excerpts().isEmpty() ? text : text.replace(logs.modelEvidence(), "[log evidence omitted]");
         for (var log : logs.excerpts()) {
             if (!log.excerpt().isEmpty()) withoutExcerpts = withoutExcerpts.replace(log.excerpt(), "[log excerpt omitted]");
         }
-        var safe = LogRedactor.redact(withoutExcerpts, secrets, maxCharacters);
-        if (safe.isEmpty()) throw new IllegalStateException("Model commentary rejected by safety filter; no report sent");
-        if (safe.get().truncated())
-            throw new IllegalStateException("Model commentary exceeds the safe report text limit; no report sent");
+        var result = LogRedactor.redactCommentary(withoutExcerpts, secrets, maxCharacters);
+        if (result.rejection() != null) {
+            String category = switch (result.rejection()) {
+                case PRIVATE_KEY -> "private-key material";
+                case URL_USERINFO -> "URL userinfo";
+                case OPAQUE -> "opaque content";
+                case EMPTY -> "empty content";
+            };
+            throw new IllegalStateException(source + " rejected by local safety filter (" + category + "); no report sent");
+        }
+        var safe = result.value();
+        if (safe.truncated())
+            throw new IllegalStateException(source + " exceeds the safe report text limit; no report sent");
         StringBuilder escaped = new StringBuilder();
-        for (int i = 0; i < safe.get().text().length(); i++) {
-            char character = safe.get().text().charAt(i);
+        for (int i = 0; i < safe.text().length(); i++) {
+            char character = safe.text().charAt(i);
             switch (character) {
                 case '&' -> escaped.append("&amp;");
                 case '<' -> escaped.append("&lt;");
@@ -75,6 +97,6 @@ public final class MarkdownReport {
                 default -> escaped.append(character);
             }
         }
-        return escaped.toString();
+        return new SafeText(escaped.toString(), result.maskedOpaqueSpans());
     }
 }
