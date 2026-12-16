@@ -30,7 +30,7 @@ below are required.
 | --- | --- |
 | `LITELLM_SCHEME`, `LITELLM_HOST`, `LITELLM_PORT` | OpenAI-compatible endpoint origin. For the selected gateway use `https`, `litellm.int.blackteam.net`, `443`; certificate and hostname verification remain enabled. No downgrade/fallback. |
 | `LITELLM_MODEL`, `LITELLM_API_KEY` | Model alias `openai/gpt-6-luna` and inference credential. Inject the value from `ai/clusterguard-apikey`, key `LITELLM_API_KEY`; never use the LiteLLM management master key. The alias's backend locality has not been independently verified. |
-| `MODEL_MAX_OUTPUT_TOKENS`, `MODEL_MAX_REQUEST_BYTES`, `MODEL_MAX_RESPONSE_BYTES`, `MODEL_TIMEOUT_SECONDS` | Bound the one model request and response; ranges are 1–1200 tokens, 1 KiB–500 KiB, 1 KiB–250 KiB, and 10–180 seconds. |
+| `MODEL_MAX_OUTPUT_TOKENS`, `MODEL_MAX_REQUEST_BYTES`, `MODEL_MAX_RESPONSE_BYTES`, `MODEL_TIMEOUT_SECONDS` | Bound the one model request and response; ranges are 1–8192 tokens, 1 KiB–500 KiB, 1 KiB–250 KiB, and 10–180 seconds. |
 | `LOG_NAMESPACE_ALLOWLIST` | Comma-separated Kubernetes namespaces, or exactly `*` for all namespaces. The operator selected `*`; cluster-wide pod-log permission is broad and exposes all log contents to the process before filtering. |
 | `REPORT_WINDOW_HOURS` | Must be `24`. |
 | `LONGHORN_UTILIZATION_THRESHOLD_PERCENT` | 1–100; volume utilization at or above this value is a capacity finding. |
@@ -88,11 +88,16 @@ Length/token-limit, content filtering, cancellation, unexpected tool calls,
 missing or unknown finish reasons, streamed responses, malformed/truncated
 JSON, empty content, timeouts, and response size limits fail without sending
 the unified report. Errors identify the category without printing the response
-or credentials. For an output-limit failure, inspect `MODEL_MAX_OUTPUT_TOKENS`
-and the model's reasoning-token budget without exceeding the configured safety
-cap of 1200; the actual provider route and finish reason must be verified
-separately. Oversized or safety-filtered commentary fails the report rather
-than being silently clipped or replaced.
+or credentials. The current deployment's 1000-token limit was exhausted.
+Set `MODEL_MAX_OUTPUT_TOKENS=8192` with the updated image to provide room for
+both model reasoning and visible output, while keeping a bounded request. The
+adapter retains LiteLLM's previously used `max_tokens` field; how a particular
+backend counts or translates reasoning tokens is provider-dependent and has
+not been verified for this route. A larger budget does not guarantee completion
+or fit within the provider's context/output limits, and may increase latency
+and resource use. If the limit is still reached, the unified report still
+fails rather than sending incomplete output. Oversized or safety-filtered
+commentary also fails rather than being silently clipped or replaced.
 
 ## Kubernetes and network access
 

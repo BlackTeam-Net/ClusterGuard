@@ -50,7 +50,7 @@ public final class EnvironmentConfig {
             throw invalid("SMTP credentials contain invalid length or control characters");
         String from = address(required(env, "SMTP_FROM"), "SMTP_FROM");
         return new ReportConfig(endpoint, required(env, "LITELLM_MODEL"), required(env, "LITELLM_API_KEY"),
-                integer(env, "MODEL_MAX_OUTPUT_TOKENS", 1, 1200),
+                integer(env, "MODEL_MAX_OUTPUT_TOKENS", 1, 8192),
                 integer(env, "MODEL_MAX_REQUEST_BYTES", 1024, 512000),
                 integer(env, "MODEL_MAX_RESPONSE_BYTES", 1024, 256000),
                 integer(env, "MODEL_TIMEOUT_SECONDS", 10, 180),

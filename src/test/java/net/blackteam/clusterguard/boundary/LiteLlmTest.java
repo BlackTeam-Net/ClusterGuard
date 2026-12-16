@@ -43,6 +43,22 @@ final class LiteLlmTest {
             check(assess(endpoint, 4096, 3).equals("complete"), "valid response with usage rejected");
             response.set(json("\"length\"", "\"" + PRIVATE + "\"", ",\"usage\":{\"completion_tokens\":321}"));
             expect(endpoint, 4096, 3, "output token limit", "usage reported");
+            for (int used : new int[] {8191, 8192, 8193}) {
+                response.set(json("\"length\"", "\"" + PRIVATE + "\"",
+                        ",\"usage\":{\"completion_tokens\":" + used
+                                + ",\"completion_tokens_details\":{\"reasoning_tokens\":8000}}"));
+                expect(endpoint, 4096, 3, 8192, "output token limit", "usage reported");
+                check(new JSONObject(request.get()).getInt("max_tokens") == 8192,
+                        "increased budget not forwarded to LiteLLM");
+            }
+            response.set(json("\"length\"", "null", ",\"usage\":null"));
+            expect(endpoint, 4096, 3, 8192, "output token limit", "usage unavailable");
+            response.set(json("\"length\"", "\"\"", ",\"usage\":{\"completion_tokens\":\"unavailable\"}"));
+            expect(endpoint, 4096, 3, 8192, "output token limit", "usage unavailable");
+            response.set(json("\"stop\"", "\"complete\"", ",\"usage\":{\"completion_tokens\":8191,"
+                    + "\"completion_tokens_details\":{\"reasoning_tokens\":8000}}"));
+            check(assess(endpoint, 4096, 3, 8192).equals("complete"),
+                    "complete reasoning-model response rejected");
             response.set(json("\"max_tokens\"", "\"" + PRIVATE + "\"", ""));
             expect(endpoint, 4096, 3, "output token limit", "usage unavailable");
             response.set(json("\"max_output_tokens\"", "\"" + PRIVATE + "\"", ""));
@@ -105,13 +121,21 @@ final class LiteLlmTest {
     }
 
     private static String assess(URI endpoint, int maxBytes, int timeout) throws Exception {
+        return assess(endpoint, maxBytes, timeout, 321);
+    }
+
+    private static String assess(URI endpoint, int maxBytes, int timeout, int maxTokens) throws Exception {
         return LiteLlm.assess(endpoint, "synthetic-model", "synthetic-key", "prompt", "{}", "",
-                321, 8192, maxBytes, timeout);
+                maxTokens, 8192, maxBytes, timeout);
     }
 
     private static void expect(URI endpoint, int maxBytes, int timeout, String expected, String also) throws Exception {
+        expect(endpoint, maxBytes, timeout, 321, expected, also);
+    }
+
+    private static void expect(URI endpoint, int maxBytes, int timeout, int maxTokens, String expected, String also) throws Exception {
         try {
-            assess(endpoint, maxBytes, timeout);
+            assess(endpoint, maxBytes, timeout, maxTokens);
             throw new AssertionError("invalid LiteLLM response accepted");
         } catch (IllegalStateException e) {
             check(e.getMessage().contains(expected) && (also == null || e.getMessage().contains(also)),
