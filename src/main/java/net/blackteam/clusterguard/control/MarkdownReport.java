@@ -19,12 +19,16 @@ public final class MarkdownReport {
                 "MinIO observation");
         var commentary = safeText(assessment, config.sensitiveValues(), logs, config.reportMaxBytes(),
                 "Model commentary");
-        boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial()
-                || minio.state() == MinioHealth.State.UNKNOWN;
+        boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial();
+        int unknownSignals = minio.state() == MinioHealth.State.UNKNOWN ? 1 : 0;
+        for (var resource : HealthCategory.values())
+            unknownSignals += data.getJSONObject(resource.key()).getJSONObject("summary")
+                    .getJSONObject("signals").getInt("unknown");
         var report = new StringBuilder("# ClusterGuard Daily Report\n\n")
                 .append("- Generated (UTC): ").append(generatedAt).append('\n')
                 .append("- Health window: last ").append(config.reportWindowHours()).append(" hours\n")
-                .append("- Overall evidence: ").append(incomplete ? "incomplete; no health guarantee" : "complete within collected scope")
+                .append("- Collection coverage: ").append(incomplete ? "partial" : "complete within collected scope")
+                .append("\n- Unknown health signals: ").append(unknownSignals)
                 .append("\n- Snapshot detail coverage: ").append(data.getString("detailCoverage")).append("\n\n")
                 .append("## Component summaries\n\n")
                 .append("| Component | Collected | Detailed | Omitted | Problems | Unknown |\n")
@@ -42,7 +46,7 @@ public final class MarkdownReport {
                 .append("- Status: **").append(minio.state().name()).append("**\n")
                 .append("- Observation: ").append(escapeMarkdown(observation.text())).append("\n\n")
                 .append("## Suspicious logs (last 24 hours)\n\n")
-                .append(logs.markdownSummary()).append('\n');
+                .append(LogCollectionFormat.markdownSummary(logs)).append('\n');
         if (config.localLogRouteConfirmed()) {
             report.append("Only redacted suspicious excerpts within the configured byte and record limits were eligible for model analysis.\n\n");
         } else {
@@ -68,7 +72,8 @@ public final class MarkdownReport {
                              String source) {
         if (text.length() > maxCharacters)
             throw new IllegalStateException(source + " exceeds the safe report text limit; no report sent");
-        String withoutExcerpts = logs.excerpts().isEmpty() ? text : text.replace(logs.modelEvidence(), "[log evidence omitted]");
+        String logEvidence = LogCollectionFormat.modelEvidence(logs);
+        String withoutExcerpts = logs.excerpts().isEmpty() ? text : text.replace(logEvidence, "[log evidence omitted]");
         for (var log : logs.excerpts()) {
             if (!log.excerpt().isEmpty()) withoutExcerpts = withoutExcerpts.replace(log.excerpt(), "[log excerpt omitted]");
         }

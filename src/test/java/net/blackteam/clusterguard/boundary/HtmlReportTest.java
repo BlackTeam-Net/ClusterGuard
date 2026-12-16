@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import airhacks.zsmith.json.JSONObject;
 import net.blackteam.clusterguard.control.HtmlReport;
+import net.blackteam.clusterguard.control.MarkdownReport;
 import net.blackteam.clusterguard.control.LogRedactor;
 import net.blackteam.clusterguard.entity.HealthCategory;
 import net.blackteam.clusterguard.entity.LogCollection;
@@ -17,7 +18,8 @@ public final class HtmlReportTest {
                 "Review storage capacity. <script>alert(1)</script> password=fake-password "
                         + "a".repeat(27) + " https://example.test/status");
         check(html.contains("<!doctype html>") && html.endsWith("</main></body></html>"), "incomplete HTML");
-        check(html.contains("Incomplete; no health guarantee") && html.contains("Status: UNKNOWN")
+        check(html.contains("Collection coverage: Partial") && html.contains("Unknown health signals: 1")
+                && html.contains("Status: UNKNOWN")
                 && html.contains("Model commentary") && html.contains("Pods inspected"), "missing sections or warning");
         check(html.contains("&lt;script&gt;") && html.contains("&lt;img src=x onerror=alert(1)&gt;")
                 && !html.contains("<script>") && !html.contains("<img") && !html.contains("href=")
@@ -79,6 +81,21 @@ public final class HtmlReportTest {
                 "Review required", ReportTest.config(9000, false), TIME);
         check(escapedCoverage.contains("&lt;script&gt;") && !escapedCoverage.contains("<script>"),
                 "snapshot data was interpreted as HTML");
+        var unknownSnapshot = new JSONObject(snapshot("complete"));
+        unknownSnapshot.getJSONObject("applications").getJSONObject("summary")
+                .getJSONObject("signals").put("unknown", 1);
+        var unknownMarkdown = MarkdownReport.render(unknownSnapshot.toString(), emptyLogs(),
+                new MinioHealth(MinioHealth.State.HEALTHY, 200, "HTTP status: 200"),
+                "Review required", ReportTest.config(9000, false), TIME);
+        var unknownHtml = HtmlReport.render(unknownSnapshot.toString(), emptyLogs(),
+                new MinioHealth(MinioHealth.State.HEALTHY, 200, "HTTP status: 200"),
+                "Review required", ReportTest.config(9000, false), TIME);
+        check(unknownMarkdown.contains("Collection coverage: complete within collected scope")
+                        && unknownMarkdown.contains("Unknown health signals: 1")
+                        && unknownHtml.contains("Collection coverage: Complete within collected scope")
+                        && unknownHtml.contains("Unknown health signals: 1")
+                        && unknownHtml.contains("#fff7e6;color:#854d0e"),
+                "complete collection hid unknown health signals");
         String alert = HtmlReport.minioAlert(MinioHealth.unknown("ignored"), TIME, 100000);
         check(alert.contains("MinIO Readiness Alert") && alert.contains("UNKNOWN")
                 && alert.contains("Unknown is not treated as healthy") && alert.endsWith("</main></body></html>"),
@@ -103,6 +120,10 @@ public final class HtmlReportTest {
 
     private static LogCollection logs() {
         return new LogCollection(8, 7, 9, 3, 2, 1, 0, 1, 0, 0, 1, 2, 0, 0, 0, false, List.of());
+    }
+
+    private static LogCollection emptyLogs() {
+        return new LogCollection(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, List.of());
     }
 
     static String sample() {

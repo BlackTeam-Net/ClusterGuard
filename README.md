@@ -58,9 +58,10 @@ references, not manifests, image layers, command-line arguments, or logs. SMTP
 username and password must both be provided. No production SMTP credentials or
 recipients are included here.
 
-The expected scheduled run is daily at 06:00 UTC, matching the existing
-Homelab Daily Report workflow. Scheduling and deployment are managed separately
-in homelab-gitops; this repository does not run the workflow, send email, or
+The GitOps CronJob is configured for a daily 06:00 UTC run, matching the
+existing Homelab Daily Report workflow, but remains suspended until an operator
+explicitly enables it. Scheduling and deployment are managed separately in
+homelab-gitops; this repository does not run the workflow, send email, or
 deploy to the live cluster.
 
 ## Log handling and privacy

@@ -24,6 +24,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
 import net.blackteam.clusterguard.control.DailyReport;
+import net.blackteam.clusterguard.control.LogCollectionFormat;
 import net.blackteam.clusterguard.control.LogRedactor;
 import net.blackteam.clusterguard.entity.MinioHealth;
 import net.blackteam.clusterguard.entity.ReportConfig;
@@ -243,7 +244,7 @@ final class ReportTest {
         check(logs.partial(), "discarded opaque suspicious record must mark coverage partial");
         check(logs.suspiciousRecords() == 2 && logs.includedRecords() == 1 && logs.redactionDrops() == 1,
                 "suspicious-only filter or conservative redaction counts wrong");
-        String evidence = logs.modelEvidence();
+        String evidence = LogCollectionFormat.modelEvidence(logs);
         for (String forbidden : List.of("routine-message-do-not-send", "old-message-outside-window", API_SECRET,
                 SMTP_SECRET, "alice@example.test", "192.0.2.4", "abcdefghijklmnopqrstuvwxyz1234567890"))
             check(!evidence.contains(forbidden), "unsafe text entered model evidence");
@@ -266,11 +267,11 @@ final class ReportTest {
         var result = disabled.run(config, "System prompt");
         check(capturedLogs.get().isEmpty(), "unverified model route received log content");
         check(result.markdown().startsWith("# ClusterGuard Daily Report"), "Markdown report missing");
-        check(result.markdown().contains("incomplete; no health guarantee"), "log redaction omissions hidden");
+        check(result.markdown().contains("- Collection coverage: partial"), "log redaction omissions hidden");
         check(result.markdown().contains("&lt;script&gt;") && !result.markdown().contains("<script>"),
                 "model Markdown/HTML was not escaped");
         check(htmlDeliveries.get(0).contains("&lt;script&gt;") && !htmlDeliveries.get(0).contains("<script>")
-                        && htmlDeliveries.get(0).contains("Incomplete; no health guarantee")
+                        && htmlDeliveries.get(0).contains("Collection coverage: Partial")
                         && htmlDeliveries.get(0).contains("Component summaries")
                         && htmlDeliveries.get(0).contains("Sensitive/opaque records discarded")
                         && htmlDeliveries.get(0).contains("local model routing is not confirmed"),
@@ -466,7 +467,7 @@ final class ReportTest {
                             && unknownReport.markdown().contains("\\#\\# injected \\| \\*\\*text\\*\\*"),
                     "MinIO diagnostic was not escaped in report");
             check(htmlDeliveries.get(htmlDeliveries.size() - 1).contains("Status: UNKNOWN")
-                            && htmlDeliveries.get(htmlDeliveries.size() - 1).contains("Incomplete; no health guarantee"),
+                            && htmlDeliveries.get(htmlDeliveries.size() - 1).contains("Unknown health signals: 1"),
                     "HTML omitted unknown MinIO state");
             deliveries.clear();
             var unsafeObservation = new DailyReport(cluster(fixture),

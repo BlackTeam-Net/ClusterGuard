@@ -51,7 +51,9 @@ public final class SnapshotTest {
             case "nodeMetrics" -> object(name).put("usage", new JSONObject().put("cpu", "100m").put("memory", "1Gi"));
             case "nodes" -> object(name).put("status", new JSONObject().put("conditions", new JSONArray()
                     .put(new JSONObject().put("type", "Ready").put("status", "True"))
-                    .put(new JSONObject().put("type", "MemoryPressure").put("status", "False"))));
+                    .put(new JSONObject().put("type", "MemoryPressure").put("status", "False"))
+                    .put(new JSONObject().put("type", "DiskPressure").put("status", "False"))
+                    .put(new JSONObject().put("type", "PIDPressure").put("status", "False"))));
             case "applications" -> object(name).put("status", new JSONObject()
                     .put("sync", new JSONObject().put("status", "Synced"))
                     .put("health", new JSONObject().put("status", "Healthy")));
@@ -189,6 +191,26 @@ public final class SnapshotTest {
     }
 
     static void healthSignals() {
+        var voter = routine("nodes", "server").put("status", new JSONObject().put("conditions",
+                new JSONArray()
+                        .put(new JSONObject().put("type", "Ready").put("status", "True"))
+                        .put(new JSONObject().put("type", "MemoryPressure").put("status", "False"))
+                        .put(new JSONObject().put("type", "DiskPressure").put("status", "False"))
+                        .put(new JSONObject().put("type", "PIDPressure").put("status", "False"))
+                        .put(new JSONObject().put("type", "EtcdIsVoter").put("status", "True"))));
+        check(HealthSnapshot.signal("nodes", Kubernetes.project("nodes", voter)).equals("routine"),
+                "healthy K3s etcd voter treated as pressure");
+        voter.getJSONObject("status").getJSONArray("conditions").getJSONObject(4).put("status", "False");
+        check(HealthSnapshot.signal("nodes", Kubernetes.project("nodes", voter)).equals("problem"),
+                "K3s etcd learner not reported");
+        var missingPressure = routine("nodes", "incomplete").put("status", new JSONObject().put("conditions",
+                new JSONArray().put(new JSONObject().put("type", "Ready").put("status", "True"))));
+        check(HealthSnapshot.signal("nodes", Kubernetes.project("nodes", missingPressure)).equals("unknown"),
+                "missing required pressure conditions treated as healthy");
+        var pressure = routine("nodes", "pressure");
+        pressure.getJSONObject("status").getJSONArray("conditions").getJSONObject(1).put("status", "True");
+        check(HealthSnapshot.signal("nodes", Kubernetes.project("nodes", pressure)).equals("problem"),
+                "node pressure treated as healthy");
         check(HealthSnapshot.signal("pods", Kubernetes.project("pods", pod("x", true))).equals("routine"), "ready pod");
         var completed = pod("x", false).put("status", new JSONObject().put("phase", "Succeeded"));
         check(HealthSnapshot.signal("pods", Kubernetes.project("pods", completed)).equals("routine"), "completed pod");

@@ -18,6 +18,8 @@ public final class HealthSnapshot {
     public static final int MAX_BYTES = 128_000;
     private static final Pattern QUANTITY = Pattern.compile(
             "([+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))([eE][+-]?[0-9]{1,2}|[numkKMGTPE]|[KMGTPE]i)?");
+    private static final Set<String> NODE_PRESSURE_CONDITIONS =
+            Set.of("MemoryPressure", "DiskPressure", "PIDPressure");
 
     private record Entry(JSONObject data, int bytes) {}
 
@@ -187,17 +189,32 @@ public final class HealthSnapshot {
             case "warningEvents" -> "problem";
             case "nodes" -> {
                 boolean ready = false;
+                boolean problem = false;
+                boolean unknown = false;
+                var observedPressureConditions = new HashSet<String>();
                 var conditions = item.getJSONArray("conditions");
                 for (int i = 0; i < conditions.length(); i++) {
                     var condition = conditions.getJSONObject(i);
                     String type = condition.optString("type", "");
                     String status = condition.optString("status", "");
                     if (type.equals("Ready")) {
-                        if (!status.equals("True")) yield "problem";
-                        ready = true;
-                    } else if (!status.equals("False")) yield "problem";
+                        if (status.equals("True")) ready = true;
+                        else if (status.equals("False")) problem = true;
+                        else unknown = true;
+                    } else if (NODE_PRESSURE_CONDITIONS.contains(type)) {
+                        observedPressureConditions.add(type);
+                        if (status.equals("True")) problem = true;
+                        else if (!status.equals("False")) unknown = true;
+                    } else if (type.equals("EtcdIsVoter")) {
+                        if (status.equals("False")) problem = true;
+                        else if (!status.equals("True")) unknown = true;
+                    } else if (type.equals("NetworkUnavailable")) {
+                        if (status.equals("True")) problem = true;
+                        else if (!status.equals("False")) unknown = true;
+                    }
                 }
-                yield ready ? "routine" : "unknown";
+                if (!ready || !observedPressureConditions.containsAll(NODE_PRESSURE_CONDITIONS)) unknown = true;
+                yield problem ? "problem" : unknown ? "unknown" : "routine";
             }
             case "pods" -> {
                 String phase = value(item, "status", "phase");

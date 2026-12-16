@@ -24,14 +24,19 @@ public final class HtmlReport {
                 config.reportMaxBytes(), "MinIO observation");
         var commentary = MarkdownReport.safeText(assessment, config.sensitiveValues(), logs,
                 config.reportMaxBytes(), "Model commentary");
-        boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial()
-                || minio.state() == MinioHealth.State.UNKNOWN;
+        boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial();
+        int unknownSignals = minio.state() == MinioHealth.State.UNKNOWN ? 1 : 0;
+        for (var resource : HealthCategory.values())
+            unknownSignals += data.getJSONObject(resource.key()).getJSONObject("summary")
+                    .getJSONObject("signals").getInt("unknown");
+        boolean needsReview = incomplete || unknownSignals > 0;
         var html = start("ClusterGuard Daily Report", generatedAt);
         html.append("<p style=\"padding:12px;background:")
-                .append(incomplete ? "#fff7e6;color:#854d0e" : "#ecfdf3;color:#166534")
-                .append(";border-radius:6px;\"><strong>Evidence: ")
-                .append(incomplete ? "Incomplete; no health guarantee" : "Complete within collected scope")
-                .append("</strong><br>Snapshot detail coverage: ").append(escape(data.getString("detailCoverage")))
+                .append(needsReview ? "#fff7e6;color:#854d0e" : "#ecfdf3;color:#166534")
+                .append(";border-radius:6px;\"><strong>Collection coverage: ")
+                .append(incomplete ? "Partial" : "Complete within collected scope")
+                .append("</strong><br>Unknown health signals: ").append(unknownSignals)
+                .append("<br>Snapshot detail coverage: ").append(escape(data.getString("detailCoverage")))
                 .append("<br>Health window: last ").append(config.reportWindowHours()).append(" hours</p>");
         heading(html, "Component summaries");
         html.append("<table role=\"table\" style=\"").append(TABLE)

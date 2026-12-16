@@ -28,7 +28,8 @@ GitOps or deploy workloads.
    Never commit credentials or use the LiteLLM credential.
 3. Ensure the `forgejo-runner` service account can create, get, list, watch and
    delete pods and get and create `pods/exec` in `dev`. The job checks these
-   permissions before creating a build pod. The job downloads checksum-pinned `kubectl`; the
+   permissions before creating a build pod. The job downloads checksum-pinned
+   `kubectl` v1.37.3, matching the current GitOps K3s upgrade-plan target; the
    runner and build pod need network access to the Kubernetes API, Forgejo,
    GitHub (pinned zsmith source), the Kaniko and base-image registries, and the
    Ubuntu package repositories.
