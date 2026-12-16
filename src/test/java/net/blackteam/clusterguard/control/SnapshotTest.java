@@ -1,15 +1,17 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.control;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import net.blackteam.clusterguard.boundary.Kubernetes;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
-final class SnapshotTest {
-    static void run() {
+public final class SnapshotTest {
+    public static void run() {
         oversizedInventory();
         criticalOverflow();
         textBounds();
@@ -18,7 +20,7 @@ final class SnapshotTest {
 
     static Map<String, JSONObject> inventory() {
         var resources = new LinkedHashMap<String, JSONObject>();
-        for (var resource : Kubernetes.RESOURCES) resources.put(resource.name(), new JSONObject().put("items", new JSONArray()));
+        for (var category : HealthCategory.values()) resources.put(category.key(), new JSONObject().put("items", new JSONArray()));
         return resources;
     }
 
@@ -26,11 +28,11 @@ final class SnapshotTest {
         resources.get(category).getJSONArray("items").put(Kubernetes.project(category, raw));
     }
 
-    static JSONObject object(String name) {
+    public static JSONObject object(String name) {
         return new JSONObject().put("metadata", new JSONObject().put("name", name).put("namespace", "synthetic"));
     }
 
-    static JSONObject pod(String name, boolean ready) {
+    public static JSONObject pod(String name, boolean ready) {
         return object(name).put("status", new JSONObject().put("phase", "Running")
                 .put("conditions", new JSONArray().put(new JSONObject().put("type", "Ready").put("status", ready ? "True" : "False")))
                 .put("containerStatuses", new JSONArray().put(new JSONObject().put("name", "app")
@@ -42,7 +44,7 @@ final class SnapshotTest {
                 .put("usage", new JSONObject().put("memory", memory).put("cpu", cpu))));
     }
 
-    static JSONObject routine(String kind, String name) {
+    public static JSONObject routine(String kind, String name) {
         return switch (kind) {
             case "pods" -> pod(name, true);
             case "podMetrics" -> metrics(name, "1Mi", "50m");
@@ -53,7 +55,9 @@ final class SnapshotTest {
             case "applications" -> object(name).put("status", new JSONObject()
                     .put("sync", new JSONObject().put("status", "Synced"))
                     .put("health", new JSONObject().put("status", "Healthy")));
-            case "volumes" -> object(name).put("status", new JSONObject().put("state", "attached").put("robustness", "healthy"));
+            case "volumes" -> object(name).put("spec", new JSONObject().put("size", "1000"))
+                    .put("status", new JSONObject().put("state", "attached").put("robustness", "healthy")
+                            .put("actualSize", "500"));
             case "snapshots" -> object(name).put("status", new JSONObject().put("readyToUse", true));
             case "backups" -> object(name).put("status", new JSONObject().put("phase", "completed"));
             case "warningEvents" -> object(name).put("type", "Warning").put("reason", "SyntheticWarning");
@@ -80,8 +84,9 @@ final class SnapshotTest {
         var application = routine("applications", "affected-app");
         application.getJSONObject("status").getJSONObject("health").put("status", "Degraded");
         add(resources, "applications", application);
-        add(resources, "volumes", object("affected-volume").put("status",
-                new JSONObject().put("state", "attached").put("robustness", "degraded")));
+        add(resources, "volumes", object("affected-volume").put("spec", new JSONObject().put("size", "1000"))
+                .put("status", new JSONObject().put("state", "attached").put("robustness", "degraded")
+                        .put("actualSize", "500")));
         add(resources, "backups", object("affected-backup").put("status", new JSONObject().put("phase", "failed")));
         for (var resource : resources.values()) unsummarized += resource.toString().length();
         check(unsummarized > HealthSnapshot.MAX_BYTES * 2, "fixture does not reproduce original oversize");
@@ -197,6 +202,20 @@ final class SnapshotTest {
         }
         check(HealthSnapshot.signal("podMetrics", Kubernetes.project("podMetrics",
                 metrics("x", "not-a-quantity", "1"))).equals("unknown"), "invalid metrics hidden");
+        var volume = object("volume").put("spec", new JSONObject().put("size", "1000"))
+                .put("status", new JSONObject().put("state", "attached").put("robustness", "healthy")
+                        .put("actualSize", "800"));
+        var projectedVolume = Kubernetes.project("volumes", volume);
+        check(HealthSnapshot.signal("volumes", projectedVolume, 80).equals("problem"),
+                "volume at utilization threshold not reported");
+        projectedVolume.getJSONObject("status").put("actualSize", "799");
+        check(HealthSnapshot.signal("volumes", projectedVolume, 80).equals("routine"),
+                "volume below utilization threshold reported");
+        check(HealthSnapshot.signal("volumes", projectedVolume, 79).equals("problem"),
+                "configured Longhorn threshold ignored");
+        projectedVolume.getJSONObject("status").remove("actualSize");
+        check(HealthSnapshot.signal("volumes", projectedVolume, 80).equals("unknown"),
+                "missing Longhorn usage reported healthy");
     }
 
     static void check(boolean condition, String message) {

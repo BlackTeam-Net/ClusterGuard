@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.control;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -10,11 +10,12 @@ import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
-final class HealthSnapshot {
-    static final int MAX_BYTES = 128_000;
+public final class HealthSnapshot {
+    public static final int MAX_BYTES = 128_000;
     private static final Pattern QUANTITY = Pattern.compile(
             "([+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))([eE][+-]?[0-9]{1,2}|[numkKMGTPE]|[KMGTPE]i)?");
 
@@ -28,15 +29,19 @@ final class HealthSnapshot {
         int next;
     }
 
-    static String build(Map<String, JSONObject> resources, String collectedAt) {
+    public static String build(Map<String, JSONObject> resources, String collectedAt) {
+        return build(resources, collectedAt, 80);
+    }
+
+    public static String build(Map<String, JSONObject> resources, String collectedAt, int longhornUtilizationThresholdPercent) {
         var root = new JSONObject().put("collectedAt", collectedAt).put("detailCoverage", "complete");
         var categories = new LinkedHashMap<String, Category>();
         int omitted = 0;
         boolean truncatedText = false;
-        Set<String> affectedPods = affected(resources.get("pods"), "pods");
-        Set<String> affectedNodes = affected(resources.get("nodes"), "nodes");
-        for (var resource : Kubernetes.RESOURCES) {
-            String name = resource.name();
+        Set<String> affectedPods = affected(resources.get("pods"), "pods", longhornUtilizationThresholdPercent);
+        Set<String> affectedNodes = affected(resources.get("nodes"), "nodes", longhornUtilizationThresholdPercent);
+        for (var resource : HealthCategory.values()) {
+            String name = resource.key();
             var category = new Category();
             categories.put(name, category);
             var items = resources.get(name).getJSONArray("items");
@@ -49,13 +54,17 @@ final class HealthSnapshot {
                         Comparator.nullsFirst(Comparator.reverseOrder()))
                         .thenComparing(item -> usage(item, "cpu"), Comparator.nullsFirst(Comparator.reverseOrder()))
                         .thenComparing(order);
+            } else if (name.equals("snapshots")) {
+                order = Comparator.<JSONObject, BigDecimal>comparing(
+                        item -> quantity(value(item, "status", "restoreSize")),
+                        Comparator.nullsFirst(Comparator.reverseOrder())).thenComparing(order);
             }
             ordered.sort(order);
             var counts = new JSONObject().put("routine", 0).put("problem", 0).put("unknown", 0).put("observed", 0);
             var truncations = new JSONObject();
             int requiredCount = 0;
             for (var item : ordered) {
-                String signal = signal(name, item);
+                String signal = signal(name, item, longhornUtilizationThresholdPercent);
                 boolean required = signal.equals("problem") || signal.equals("unknown")
                         || (name.equals("podMetrics") && affectedPods.contains(identity(item)))
                         || (name.equals("nodeMetrics") && affectedNodes.contains(identity(item)));
@@ -148,12 +157,12 @@ final class HealthSnapshot {
         }
     }
 
-    private static Set<String> affected(JSONObject resource, String name) {
+    private static Set<String> affected(JSONObject resource, String name, int longhornUtilizationThresholdPercent) {
         var result = new HashSet<String>();
         var items = resource.getJSONArray("items");
         for (int i = 0; i < items.length(); i++) {
             var item = items.getJSONObject(i);
-            if (!signal(name, item).equals("routine")) result.add(identity(item));
+            if (!signal(name, item, longhornUtilizationThresholdPercent).equals("routine")) result.add(identity(item));
         }
         return result;
     }
@@ -169,6 +178,10 @@ final class HealthSnapshot {
     }
 
     static String signal(String name, JSONObject item) {
+        return signal(name, item, 80);
+    }
+
+    static String signal(String name, JSONObject item, int longhornUtilizationThresholdPercent) {
         if (value(item, "metadata", "name").isBlank()) return "unknown";
         return switch (name) {
             case "warningEvents" -> "problem";
@@ -217,9 +230,15 @@ final class HealthSnapshot {
             case "volumes" -> {
                 String robustness = value(item, "status", "robustness");
                 String state = value(item, "status", "state");
-                yield robustness.isEmpty() || state.isEmpty() ? "unknown"
-                        : robustness.equals("healthy") && (state.equals("attached") || state.equals("detached"))
-                        ? "routine" : "problem";
+                BigDecimal capacity = quantity(value(item, "spec", "size"));
+                BigDecimal used = quantity(value(item, "status", "actualSize"));
+                if (robustness.isEmpty() || state.isEmpty() || capacity == null || used == null || capacity.signum() <= 0)
+                    yield "unknown";
+                if (!robustness.equals("healthy") || !(state.equals("attached") || state.equals("detached"))
+                        || used.multiply(BigDecimal.valueOf(100))
+                        .compareTo(capacity.multiply(BigDecimal.valueOf(longhornUtilizationThresholdPercent))) >= 0)
+                    yield "problem";
+                yield "routine";
             }
             case "snapshots" -> {
                 var status = item.getJSONObject("status");

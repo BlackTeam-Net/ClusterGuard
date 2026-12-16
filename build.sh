@@ -16,5 +16,5 @@ fi
 find "$root/build/zsmith/zsmith/src/main/java" "$root/src/main/java" -name '*.java' > "$root/build/sources"
 javac --release 25 -d "$root/build/classes" @"$root/build/sources"
 cp -R "$root/build/zsmith/zsmith/src/main/resources/." "$root/build/classes/"
-jar --create --file "$root/build/clusterguard.jar" --main-class net.blackteam.clusterguard.Main -C "$root/build/classes" .
+jar --create --file "$root/build/clusterguard.jar" --main-class net.blackteam.clusterguard.boundary.Main -C "$root/build/classes" .
 echo "Built build/clusterguard.jar"

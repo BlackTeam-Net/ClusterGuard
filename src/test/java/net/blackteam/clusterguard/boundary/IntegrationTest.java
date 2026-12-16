@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.boundary;
 
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
@@ -19,12 +19,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import net.blackteam.clusterguard.control.SnapshotTest;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
 public class IntegrationTest {
     public static void main(String[] args) throws Exception {
         SnapshotTest.run();
+        ReportTest.run();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var modelPayload = new AtomicReference<String>();
         var pages = new AtomicInteger();
@@ -62,7 +64,9 @@ public class IntegrationTest {
                 if (inventoryMode.get() == 0) {
                     var item = SnapshotTest.routine(kind, "resource");
                     item.getJSONObject("metadata").put("annotations", new JSONObject().put("private", "DO_NOT_SEND"));
-                    item.put("message", "DO_NOT_SEND").put("spec", new JSONObject().put("env", "DO_NOT_SEND"));
+                    item.put("message", "DO_NOT_SEND");
+                    if (kind.equals("volumes")) item.getJSONObject("spec").put("env", "DO_NOT_SEND");
+                    else item.put("spec", new JSONObject().put("env", "DO_NOT_SEND"));
                     items.put(item);
                 } else if (inventoryMode.get() == 4) {
                     if (kind.equals("pods")) items.put(SnapshotTest.object("missing-health-fields"));
@@ -89,7 +93,7 @@ public class IntegrationTest {
             var client = new Kubernetes(HttpClient.newHttpClient(), URI.create("http://127.0.0.1:" + port), "cluster-token");
             String result = Main.assess(client, "http", "127.0.0.1", Integer.toString(port), "local-model",
                     "inference-key", Path.of("skills"));
-            check(result.equals("Status: healthy"), "assessment not returned");
+            check(result.equals("Status: healthy"), "assessment not returned: " + result);
             String payload = modelPayload.get();
             check(payload.contains("local-model") && payload.contains("restartCount"), "snapshot or model absent");
             check(payload.contains("read-only") && payload.contains("untrusted data"), "safety guidance absent");

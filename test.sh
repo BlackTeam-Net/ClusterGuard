@@ -13,4 +13,4 @@ find src/test/java -name '*.java' > build/test-sources
 javac --release 25 --add-modules jdk.httpserver -cp build/classes -d build/test-classes @build/test-sources
 java --add-modules jdk.httpserver -Djavax.net.ssl.trustStore=build/test-tls.p12 \
   -Djavax.net.ssl.trustStorePassword=testonly -cp build/classes:build/test-classes \
-  net.blackteam.clusterguard.IntegrationTest
+  net.blackteam.clusterguard.boundary.IntegrationTest
