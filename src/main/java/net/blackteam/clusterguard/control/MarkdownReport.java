@@ -15,9 +15,9 @@ public final class MarkdownReport {
     public static String render(String snapshot, LogCollection logs, MinioHealth minio, String assessment,
                                 ReportConfig config, Instant generatedAt) {
         var data = new JSONObject(snapshot);
-        var observation = escapeMarkdown(minio.detail(), config.sensitiveValues(), logs, config.reportMaxBytes(),
+        var observation = safeText(minio.detail(), config.sensitiveValues(), logs, config.reportMaxBytes(),
                 "MinIO observation");
-        var commentary = escapeMarkdown(assessment, config.sensitiveValues(), logs, config.reportMaxBytes(),
+        var commentary = safeText(assessment, config.sensitiveValues(), logs, config.reportMaxBytes(),
                 "Model commentary");
         boolean incomplete = data.getString("detailCoverage").equals("partial") || logs.partial()
                 || minio.state() == MinioHealth.State.UNKNOWN;
@@ -40,7 +40,7 @@ public final class MarkdownReport {
         }
         report.append("\n## MinIO readiness\n\n")
                 .append("- Status: **").append(minio.state().name()).append("**\n")
-                .append("- Observation: ").append(observation.text()).append("\n\n")
+                .append("- Observation: ").append(escapeMarkdown(observation.text())).append("\n\n")
                 .append("## Suspicious logs (last 24 hours)\n\n")
                 .append(logs.markdownSummary()).append('\n');
         if (config.localLogRouteConfirmed()) {
@@ -53,7 +53,7 @@ public final class MarkdownReport {
             report.append("Ambiguous identifier/token spans masked: ")
                     .append(commentary.maskedOpaqueSpans()).append(".\n\n");
         }
-        report.append(commentary.text())
+        report.append(escapeMarkdown(commentary.text()))
                 .append("\n\n---\n\n")
                 .append("Read-only assessment. Incomplete collection, omitted details, unknown signals, or model commentary must be independently verified.");
         String result = report.toString();
@@ -62,10 +62,10 @@ public final class MarkdownReport {
         return result;
     }
 
-    private record SafeText(String text, int maskedOpaqueSpans) {}
+    record SafeText(String text, int maskedOpaqueSpans) {}
 
-    private static SafeText escapeMarkdown(String text, List<String> secrets, LogCollection logs, int maxCharacters,
-                                           String source) {
+    static SafeText safeText(String text, List<String> secrets, LogCollection logs, int maxCharacters,
+                             String source) {
         if (text.length() > maxCharacters)
             throw new IllegalStateException(source + " exceeds the safe report text limit; no report sent");
         String withoutExcerpts = logs.excerpts().isEmpty() ? text : text.replace(logs.modelEvidence(), "[log evidence omitted]");
@@ -85,9 +85,13 @@ public final class MarkdownReport {
         var safe = result.value();
         if (safe.truncated())
             throw new IllegalStateException(source + " exceeds the safe report text limit; no report sent");
+        return new SafeText(safe.text(), result.maskedOpaqueSpans());
+    }
+
+    private static String escapeMarkdown(String text) {
         StringBuilder escaped = new StringBuilder();
-        for (int i = 0; i < safe.text().length(); i++) {
-            char character = safe.text().charAt(i);
+        for (int i = 0; i < text.length(); i++) {
+            char character = text.charAt(i);
             switch (character) {
                 case '&' -> escaped.append("&amp;");
                 case '<' -> escaped.append("&lt;");
@@ -97,6 +101,6 @@ public final class MarkdownReport {
                 default -> escaped.append(character);
             }
         }
-        return new SafeText(escaped.toString(), result.maskedOpaqueSpans());
+        return escaped.toString();
     }
 }

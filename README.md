@@ -4,8 +4,13 @@ ClusterGuard is a one-shot, read-only k3s monitoring report agent using
 zsmith's skill loader and JSON implementation with JDK-only adapters. It
 collects a bounded Kubernetes snapshot, checks MinIO readiness, inspects
 bounded suspicious container-log excerpts from the last 24 hours, generates a
-Markdown report, sends it by SMTP, and exits. Boundary–Control–Entity
+Markdown report and an HTML email presentation, sends them as SMTP
+`multipart/alternative` (UTF-8 plain-text Markdown followed by HTML), and exits.
+The MinIO alert has the same two formats. HTML is rendered from structured
+data, with untrusted text escaped, URLs omitted, and no remote assets, links, or scripts.
+Boundary–Control–Entity
 separation is used for external ports, report orchestration, and domain data.
+[Preview a synthetic daily email](examples/daily-report.html).
 All Java production and test sources live in `boundary`, `control`, or `entity`
 packages: adapters, configuration parsing, and the entrypoint are boundaries;
 report and snapshot policies are controls; configuration, result, and category
@@ -40,7 +45,7 @@ below are required.
 | `MINIO_HEALTH_URL`, `MINIO_TIMEOUT_SECONDS` | HTTP(S) readiness URL and timeout (1–20 seconds). The intended endpoint is `http://minio.home/minio/health/ready`. Only HTTP status is used: 2xx healthy, non-2xx unhealthy, transport/TLS/timeout unknown. `{}` or an empty body is not considered healthy evidence. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS_MODE`, `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP connection and credentials. Use `core.blackteam.net`, `465`, `implicit`; implicit TLS requires certificate and hostname verification. All fields are required; port 465 rejects STARTTLS mode. |
 | `SMTP_FROM`, `SMTP_TO`, `SMTP_MINIO_TO` | Sender, unified report recipients, and separate MinIO alert recipients. Addresses are environment-supplied and validated; recipients are never embedded in the image. |
-| `SMTP_TIMEOUT_SECONDS`, `REPORT_MAX_BYTES` | SMTP timeout (1–60 seconds) and report limit (1–262,144 bytes). |
+| `SMTP_TIMEOUT_SECONDS`, `REPORT_MAX_BYTES` | SMTP timeout (1–60 seconds) and limit per decoded report alternative (1,024–262,144 bytes). HTML layout adds overhead, so an HTML report can exceed the limit even when Markdown fits; oversized reports fail without sending the unified email. MIME/base64 encoding adds wire overhead. |
 | `REPORT_SUBJECT_PREFIX`, `MINIO_SUBJECT_PREFIX` | Safe ASCII subject prefixes, each at most 100 characters. |
 
 Supply secret values through the deployment platform's secret-to-environment

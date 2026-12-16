@@ -12,6 +12,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -19,9 +20,11 @@ import net.blackteam.clusterguard.entity.ReportConfig;
 
 public final class SmtpMailer implements MailPort {
     @Override
-    public void send(ReportConfig config, List<String> recipients, String subject, String markdown) throws IOException {
+    public void send(ReportConfig config, List<String> recipients, String subject, String markdown, String html) throws IOException {
         byte[] body = markdown.getBytes(StandardCharsets.UTF_8);
-        if (body.length > config.reportMaxBytes()) throw new IOException("Report exceeds configured email size limit");
+        byte[] htmlBody = html.getBytes(StandardCharsets.UTF_8);
+        if (body.length > config.reportMaxBytes() || htmlBody.length > config.reportMaxBytes())
+            throw new IOException("Report exceeds configured email size limit");
         if (subject.length() > 200 || subject.indexOf('\r') >= 0 || subject.indexOf('\n') >= 0)
             throw new IOException("Invalid email subject");
         for (String recipient : recipients) {
@@ -74,17 +77,17 @@ public final class SmtpMailer implements MailPort {
                     throw new SmtpStatusException(reply.code());
             }
             session.expect(session.command("DATA"), 354);
+            String boundary = "clusterguard-" + UUID.randomUUID();
             String header = "From: <" + config.smtpFrom() + ">\r\n"
                     + foldedRecipients(recipients)
                     + "Subject: " + subject + "\r\n"
                     + "Date: " + DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)) + "\r\n"
                     + "MIME-Version: 1.0\r\n"
-                    + "Content-Type: text/markdown; charset=UTF-8\r\n"
-                    + "Content-Transfer-Encoding: base64\r\n\r\n";
+                    + "Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n";
             session.write(header);
-            session.write(new String(Base64.getMimeEncoder(76, "\r\n".getBytes(StandardCharsets.US_ASCII))
-                    .encode(body), StandardCharsets.US_ASCII));
-            session.write("\r\n.\r\n");
+            writePart(session, boundary, "text/plain", body);
+            writePart(session, boundary, "text/html", htmlBody);
+            session.write("--" + boundary + "--\r\n.\r\n");
             session.expect(session.read(), 250);
             session.expect(session.command("QUIT"), 221);
         } catch (SmtpStatusException e) {
@@ -100,6 +103,14 @@ public final class SmtpMailer implements MailPort {
                 }
             }
         }
+    }
+
+    private static void writePart(Session session, String boundary, String type, byte[] body) throws IOException {
+        session.write("--" + boundary + "\r\nContent-Type: " + type + "; charset=UTF-8\r\n"
+                + "Content-Transfer-Encoding: base64\r\n\r\n");
+        session.write(new String(Base64.getMimeEncoder(76, "\r\n".getBytes(StandardCharsets.US_ASCII))
+                .encode(body), StandardCharsets.US_ASCII));
+        session.write("\r\n");
     }
 
     private static void secure(SSLSocket socket) throws IOException {

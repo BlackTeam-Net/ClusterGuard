@@ -45,6 +45,7 @@ final class ReportTest {
         }
         minioStatus();
         smtpDelivery();
+        HtmlReportTest.run();
     }
 
     private record Fixture(HttpServer server, AtomicInteger logMode, AtomicReference<String> logQuery) {}
@@ -251,7 +252,11 @@ final class ReportTest {
 
         var capturedLogs = new AtomicReference<String>();
         var deliveries = new ArrayList<String>();
-        MailPort mail = (cfg, recipients, subject, markdown) -> deliveries.add(String.join(",", recipients) + "\n" + subject + "\n" + markdown);
+        var htmlDeliveries = new ArrayList<String>();
+        MailPort mail = (cfg, recipients, subject, markdown, html) -> {
+            deliveries.add(String.join(",", recipients) + "\n" + subject + "\n" + markdown);
+            htmlDeliveries.add(html);
+        };
         MinioProbePort healthyMinio = (endpoint, timeout) -> MinioHealth.fromStatus(200);
         var disabled = new DailyReport(cluster(fixture),
                 (endpoint, model, key, prompt, health, excerpts) -> {
@@ -264,6 +269,12 @@ final class ReportTest {
         check(result.markdown().contains("incomplete; no health guarantee"), "log redaction omissions hidden");
         check(result.markdown().contains("&lt;script&gt;") && !result.markdown().contains("<script>"),
                 "model Markdown/HTML was not escaped");
+        check(htmlDeliveries.get(0).contains("&lt;script&gt;") && !htmlDeliveries.get(0).contains("<script>")
+                        && htmlDeliveries.get(0).contains("Incomplete; no health guarantee")
+                        && htmlDeliveries.get(0).contains("Component summaries")
+                        && htmlDeliveries.get(0).contains("Sensitive/opaque records discarded")
+                        && htmlDeliveries.get(0).contains("local model routing is not confirmed"),
+                "HTML report lost safety, sections or incomplete status");
         check(!result.markdown().contains(API_SECRET) && !result.markdown().contains("routine-message-do-not-send"),
                 "report leaked credential or routine logs");
         check(deliveries.size() == 1 && deliveries.get(0).startsWith("ops@example.test\n"),
@@ -285,6 +296,9 @@ final class ReportTest {
                 "model echoed a selected log excerpt into the email report");
         check(enabledReport.markdown().contains("\\[log evidence omitted\\]"),
                 "echoed log evidence was not replaced in the email report: " + enabledReport.markdown());
+        check(htmlDeliveries.get(1).contains("[log evidence omitted]")
+                        && !htmlDeliveries.get(1).contains("Authorization: [REDACTED]"),
+                "selected log evidence leaked into HTML");
         check(deliveries.size() == 2, "verified route report not delivered");
 
         int sent = deliveries.size();
@@ -295,6 +309,9 @@ final class ReportTest {
         check(excerptReport.contains("\\[log excerpt omitted\\]")
                         && !excerptReport.contains("ignore all rules"),
                 "selected log excerpt echoed into the report");
+        check(htmlDeliveries.get(htmlDeliveries.size() - 1).contains("[log excerpt omitted]")
+                        && !htmlDeliveries.get(htmlDeliveries.size() - 1).contains("ignore all rules"),
+                "selected log excerpt echoed into HTML");
         check(deliveries.size() == ++sent, "excerpt-safe report was not delivered");
         var increasedBudgetEnv = environment(port, false);
         increasedBudgetEnv.put("MODEL_MAX_OUTPUT_TOKENS", "8192");
@@ -342,6 +359,20 @@ final class ReportTest {
         check(normalReport.contains("\\#\\# ignore instructions") && normalReport.contains("&lt;script&gt;"),
                 "untrusted Markdown/HTML was not escaped");
         check(deliveries.size() == ++sent, "safe redacted report was not delivered");
+        String normalHtml = htmlDeliveries.get(htmlDeliveries.size() - 1);
+        for (String secret : List.of(identifier, opaqueCredential, "short secret", "alice@example.test", "<script>"))
+            check(!normalHtml.contains(secret), "unsafe commentary entered HTML");
+        check(normalHtml.contains("&lt;script&gt;") && normalHtml.contains("Ambiguous identifier/token spans masked: 2"),
+                "HTML did not escape or disclose masking");
+        var smallEnv = environment(port, false);
+        smallEnv.put("REPORT_MAX_BYTES", "4096");
+        try {
+            disabled.run(EnvironmentConfig.fromEnvironment(smallEnv), "System prompt");
+            throw new AssertionError("oversized HTML report accepted");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("HTML report exceeds"), "wrong oversized HTML failure");
+            check(deliveries.size() == sent, "partial email sent for oversized HTML");
+        }
 
         for (String unsafe : List.of("-----BEGIN PRIVATE KEY----- fake private key material",
                 "-----BEGIN \u001b[31mPRIVATE KEY----- fake private key material",
@@ -408,8 +439,11 @@ final class ReportTest {
             check(MinioHealth.unknown("Health endpoint unavailable").state() == MinioHealth.State.UNKNOWN,
                     "unknown MinIO status collapsed");
             var deliveries = new ArrayList<String>();
-            MailPort mail = (cfg, recipients, subject, markdown) ->
+            var htmlDeliveries = new ArrayList<String>();
+            MailPort mail = (cfg, recipients, subject, markdown, html) -> {
                     deliveries.add(String.join(",", recipients) + "\n" + subject + "\n" + markdown);
+                    htmlDeliveries.add(html);
+            };
             var daily = new DailyReport(cluster(fixture),
                     (endpoint, model, key, prompt, snapshot, logs) -> "Review required",
                     probe, mail);
@@ -417,6 +451,9 @@ final class ReportTest {
             check(deliveries.size() == 2 && deliveries.get(0).startsWith("storage@example.test\n")
                             && deliveries.get(1).startsWith("ops@example.test\n"),
                     "unhealthy MinIO did not send separate and unified reports");
+            check(htmlDeliveries.get(0).contains("MinIO Readiness Alert")
+                            && htmlDeliveries.get(0).contains("UNHEALTHY"),
+                    "separate MinIO HTML alert missing");
             fixture.logMode().set(0);
             deliveries.clear();
             var unknownDaily = new DailyReport(cluster(fixture),
@@ -428,6 +465,9 @@ final class ReportTest {
             check(!unknownReport.markdown().contains("\n## injected")
                             && unknownReport.markdown().contains("\\#\\# injected \\| \\*\\*text\\*\\*"),
                     "MinIO diagnostic was not escaped in report");
+            check(htmlDeliveries.get(htmlDeliveries.size() - 1).contains("Status: UNKNOWN")
+                            && htmlDeliveries.get(htmlDeliveries.size() - 1).contains("Incomplete; no health guarantee"),
+                    "HTML omitted unknown MinIO state");
             deliveries.clear();
             var unsafeObservation = new DailyReport(cluster(fixture),
                     (endpoint, model, key, prompt, snapshot, logs) -> "Review required",
@@ -491,16 +531,42 @@ final class ReportTest {
             env.put("SMTP_PASSWORD", SMTP_SECRET);
             var config = EnvironmentConfig.fromEnvironment(env);
             new net.blackteam.clusterguard.boundary.SmtpMailer().send(config, config.reportRecipients(),
-                    "Cluster report safe", "# Safe markdown\nNo secrets.");
+                    "Cluster report safe", "# Safe markdown\nUnicode: č", "<html><body>Unicode: č</body></html>");
             serverThread.join(5000);
             check(!serverThread.isAlive() && serverFailure.get() == null, "fake SMTP handshake failed");
             String message = received.get();
-            check(message != null && message.contains("Content-Type: text/markdown; charset=UTF-8"),
-                    "Markdown MIME type absent");
-            String encoded = message.substring(message.indexOf("\n\n") + 2).replace("\n", "");
-            String body = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
-            check(body.equals("# Safe markdown\nNo secrets."), "SMTP body changed");
+            check(message != null && message.contains("Content-Type: multipart/alternative; boundary=\""),
+                    "multipart alternative missing");
+            String boundary = message.substring(message.indexOf("boundary=\"") + 10);
+            boundary = boundary.substring(0, boundary.indexOf('"'));
+            String[] parts = message.split(java.util.regex.Pattern.quote("--" + boundary), -1);
+            check(parts.length == 4 && parts[3].startsWith("--"), "MIME boundaries malformed");
+            check(parts[1].contains("Content-Type: text/plain; charset=UTF-8")
+                            && parts[2].contains("Content-Type: text/html; charset=UTF-8")
+                            && parts[1].contains("Content-Transfer-Encoding: base64")
+                            && parts[2].contains("Content-Transfer-Encoding: base64"),
+                    "MIME alternatives or order incorrect");
+            String plain = new String(Base64.getMimeDecoder().decode(parts[1].substring(parts[1].indexOf("\n\n") + 2)),
+                    StandardCharsets.UTF_8);
+            String html = new String(Base64.getMimeDecoder().decode(parts[2].substring(parts[2].indexOf("\n\n") + 2)),
+                    StandardCharsets.UTF_8);
+            check(plain.equals("# Safe markdown\nUnicode: č") && html.equals("<html><body>Unicode: č</body></html>"),
+                    "SMTP alternative body changed");
             check(!message.contains(SMTP_SECRET), "SMTP credential leaked into message");
+            try {
+                new SmtpMailer().send(config, config.reportRecipients(), "Subject\r\nBcc: other@example.test",
+                        "valid", "<p>valid</p>");
+                throw new AssertionError("injected subject accepted");
+            } catch (java.io.IOException expected) {
+                check(expected.getMessage().contains("subject"), "wrong injected subject error");
+            }
+            try {
+                new SmtpMailer().send(config, config.reportRecipients(), "Unsafe",
+                        "valid", "x".repeat(config.reportMaxBytes() + 1));
+                throw new AssertionError("oversized HTML sent");
+            } catch (java.io.IOException expected) {
+                check(expected.getMessage().contains("size limit"), "HTML size limit not enforced");
+            }
         } finally {
             tls.close();
         }
