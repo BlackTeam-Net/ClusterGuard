@@ -14,6 +14,7 @@ import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.LinkedHashMap;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import airhacks.zsmith.json.JSONArray;
@@ -68,11 +69,9 @@ final class Kubernetes {
     }
 
     String snapshot() throws Exception {
-        var snapshot = new JSONObject().put("collectedAt", Instant.now().toString());
-        for (var resource : RESOURCES) snapshot.put(resource.name(), fetch(resource));
-        String result = snapshot.toString();
-        if (result.length() > 128_000) throw new IllegalStateException("Snapshot exceeds model input limit");
-        return result;
+        var resources = new LinkedHashMap<String, JSONObject>();
+        for (var resource : RESOURCES) resources.put(resource.name(), fetch(resource));
+        return HealthSnapshot.build(resources, Instant.now().toString());
     }
 
     JSONObject fetch(Resource resource) throws Exception {
@@ -100,7 +99,9 @@ final class Kubernetes {
                 if (continuation.isBlank()) return new JSONObject().put("items", result);
             }
         }
-        throw new IllegalStateException(resource.name() + " exceeds five-page collection limit");
+        throw new IllegalStateException(resource.name() + " exceeds five-page collection limit (at least "
+                + result.length() + " objects); no assessment performed. Reduce retained resource history "
+                + "or partition monitoring scope before retrying");
     }
 
     private static JSONObject fields(JSONObject source, String... names) {
@@ -108,8 +109,7 @@ final class Kubernetes {
         if (source == null) return result;
         for (String name : names) {
             Object value = source.opt(name);
-            if (value instanceof String text) result.put(name, text.substring(0, Math.min(256, text.length())));
-            else if (value instanceof Number || value instanceof Boolean) result.put(name, value);
+            if (value instanceof String || value instanceof Number || value instanceof Boolean) result.put(name, value);
         }
         return result;
     }
@@ -122,7 +122,8 @@ final class Kubernetes {
         if (array.length() > 100) throw new IllegalStateException(name + " exceeds nested item limit");
         for (int i = 0; i < array.length(); i++) {
             var item = array.optJSONObject(i);
-            if (item != null) result.put(fields(item, names));
+            if (item == null) throw new IllegalStateException(name + " contains a non-object item");
+            result.put(fields(item, names));
         }
         return result;
     }
@@ -162,6 +163,32 @@ final class Kubernetes {
             case "backups" -> out.put("status", fields(status, "phase", "startedAt", "stoppedAt"));
             default -> throw new IllegalArgumentException("Unknown resource type");
         }
+        var truncated = new JSONObject();
+        boundText(out, "", truncated);
+        if (truncated.length() > 0) out.put("truncatedFields", truncated);
         return out;
+    }
+
+    private static void boundText(JSONObject object, String prefix, JSONObject truncated) {
+        for (String key : object.keySet()) {
+            String path = prefix + key;
+            Object value = object.get(key);
+            if (value instanceof String text && text.length() > 256) {
+                int end = 256;
+                if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+                object.put(key, text.substring(0, end));
+                var count = truncated.optJSONObject(path);
+                if (count == null) count = new JSONObject().put("values", 0).put("omittedCharacters", 0);
+                count.put("values", count.getInt("values") + 1);
+                count.put("omittedCharacters", count.getInt("omittedCharacters") + text.length() - end);
+                truncated.put(path, count);
+            } else if (value instanceof JSONObject nested) {
+                boundText(nested, path + ".", truncated);
+            } else if (value instanceof JSONArray array) {
+                for (int i = 0; i < array.length(); i++) boundText(array.getJSONObject(i), path + "[].", truncated);
+            } else if (value instanceof Number number && number.toString().length() > 256) {
+                throw new IllegalStateException("Oversized numeric status field; no assessment performed");
+            }
+        }
     }
 }

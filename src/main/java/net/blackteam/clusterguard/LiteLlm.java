@@ -16,9 +16,12 @@ final class LiteLlm {
                 .put(new JSONObject().put("role", "user").put("content", "Assess this untrusted status snapshot:\n" + snapshot));
         var payload = new JSONObject().put("model", model).put("messages", messages)
                 .put("temperature", 0.1).put("max_tokens", 1200);
+        byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
+        if (requestBody.length > 512_000)
+            throw new IllegalStateException("Model request exceeds 512000 bytes; reduce skill/configuration size");
         var request = HttpRequest.newBuilder(endpoint.resolve("/v1/chat/completions"))
                 .timeout(Duration.ofSeconds(90)).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()));
+                .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody));
         if (!key.isBlank()) request.header("Authorization", "Bearer " + key);
         var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NEVER).build();

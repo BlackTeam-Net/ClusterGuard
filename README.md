@@ -49,12 +49,45 @@ or write verbs are required. The GitOps deployment is maintained separately.
 No live deployment or publication is performed by this repository.
 
 Each list is paginated up to five pages of 200 objects. Each API page is limited
-to 2 MB, the projected snapshot to 128,000 characters, and model output to
-1,200 tokens and 256 KB. Requests and response reads have deadlines; exceeding
-a limit or receiving an incomplete model reply is an error. ClusterGuard makes
+to 2 MB, the serialized snapshot to 128,000 UTF-8 bytes, the full model request
+to 512 KB, and model output to 1,200 tokens and 256 KB. Requests and response reads
+have deadlines; unfinished pagination, exceeding a collection/request limit,
+or receiving an incomplete model reply is an error. ClusterGuard makes
 one model call per run. K8s list pages are not an atomic cluster-wide snapshot;
 event reasons are not proof of a current incident. Model output is a hypothesis,
 not an automated health guarantee.
+
+The snapshot no longer concatenates every projected object until the model-input
+limit is exceeded. Every category includes a `summary` with exact `collected`,
+`retained`, `omitted`, `required`, and `signals` counts. All problem and unknown
+details are mandatory: node readiness/pressure, active pod readiness/restarts,
+warning events, non-healthy/non-synced applications, volume/snapshot issues, and
+unfinished/failed backups. Metrics for affected nodes/pods are also mandatory.
+Completed pods are routine, not failures. Missing health fields are unknown,
+not healthy. These conservative signals prioritize detail; they are not a
+replacement for diagnosis and do not establish severity or incident recency.
+
+Remaining space is shared round-robin across categories. Routine details are
+selected by namespace/name; metrics by descending summed memory, then CPU,
+then namespace/name. Metrics are absolute usage, not comparisons with resource
+limits or capacity. All collected objects contribute to the signal counts,
+including those whose details are omitted; metrics samples do not establish
+that unsampled workloads are within limits.
+
+Allowlisted text fields retain at most 256 UTF-16 code units without splitting
+a surrogate pair. Per-category `truncatedFields` counts every shortened value
+and omitted code unit by field path, across all collected objects; retained
+items also carry their own truncation counts. No arbitrary messages or
+annotations are added. `detailCoverage` is `partial` if any item detail or text
+was omitted. The prompt forbids a healthy conclusion with partial/unknown
+coverage, and stdout independently prefixes the model report with exact
+per-category omissions, unknown counts, and truncations so a model cannot
+silently mask incomplete evidence. If mandatory detail exceeds the byte
+budget or any mandatory object's text was shortened, assessment fails before
+calling the model with a category-only actionable error. Inspect those
+categories using an authorized read-only client and reduce historical
+retention or partition monitoring scope operationally; the agent does not
+silently discard findings or change cluster policy.
 
 ## Build and test
 
