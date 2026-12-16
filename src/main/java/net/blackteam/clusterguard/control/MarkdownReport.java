@@ -3,7 +3,7 @@ package net.blackteam.clusterguard.control;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
-import net.blackteam.clusterguard.Kubernetes;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import net.blackteam.clusterguard.entity.LogCollection;
 import net.blackteam.clusterguard.entity.MinioHealth;
 import net.blackteam.clusterguard.entity.ReportConfig;
@@ -25,10 +25,10 @@ public final class MarkdownReport {
                 .append("## Component summaries\n\n")
                 .append("| Component | Collected | Detailed | Omitted | Problems | Unknown |\n")
                 .append("| --- | ---: | ---: | ---: | ---: | ---: |\n");
-        for (var resource : Kubernetes.RESOURCES) {
-            var summary = data.getJSONObject(resource.name()).getJSONObject("summary");
+        for (var resource : HealthCategory.values()) {
+            var summary = data.getJSONObject(resource.key()).getJSONObject("summary");
             var signals = summary.getJSONObject("signals");
-            report.append("| ").append(resource.name()).append(" | ")
+            report.append("| ").append(resource.key()).append(" | ")
                     .append(summary.getInt("collected")).append(" | ").append(summary.getInt("retained"))
                     .append(" | ").append(summary.getInt("omitted")).append(" | ")
                     .append(signals.getInt("problem")).append(" | ").append(signals.getInt("unknown"))

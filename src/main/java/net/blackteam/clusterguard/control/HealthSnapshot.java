@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.control;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -10,11 +10,12 @@ import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
-final class HealthSnapshot {
-    static final int MAX_BYTES = 128_000;
+public final class HealthSnapshot {
+    public static final int MAX_BYTES = 128_000;
     private static final Pattern QUANTITY = Pattern.compile(
             "([+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))([eE][+-]?[0-9]{1,2}|[numkKMGTPE]|[KMGTPE]i)?");
 
@@ -28,19 +29,19 @@ final class HealthSnapshot {
         int next;
     }
 
-    static String build(Map<String, JSONObject> resources, String collectedAt) {
+    public static String build(Map<String, JSONObject> resources, String collectedAt) {
         return build(resources, collectedAt, 80);
     }
 
-    static String build(Map<String, JSONObject> resources, String collectedAt, int longhornUtilizationThresholdPercent) {
+    public static String build(Map<String, JSONObject> resources, String collectedAt, int longhornUtilizationThresholdPercent) {
         var root = new JSONObject().put("collectedAt", collectedAt).put("detailCoverage", "complete");
         var categories = new LinkedHashMap<String, Category>();
         int omitted = 0;
         boolean truncatedText = false;
         Set<String> affectedPods = affected(resources.get("pods"), "pods", longhornUtilizationThresholdPercent);
         Set<String> affectedNodes = affected(resources.get("nodes"), "nodes", longhornUtilizationThresholdPercent);
-        for (var resource : Kubernetes.RESOURCES) {
-            String name = resource.name();
+        for (var resource : HealthCategory.values()) {
+            String name = resource.key();
             var category = new Category();
             categories.put(name, category);
             var items = resources.get(name).getJSONArray("items");

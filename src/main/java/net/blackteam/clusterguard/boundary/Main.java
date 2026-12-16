@@ -1,22 +1,14 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.boundary;
 
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.List;
-import net.blackteam.clusterguard.boundary.HttpMinioProbe;
-import net.blackteam.clusterguard.boundary.SmtpMailer;
 import net.blackteam.clusterguard.control.DailyReport;
 import net.blackteam.clusterguard.entity.ReportConfig;
 import airhacks.zsmith.skills.boundary.SkillStore;
 import airhacks.zsmith.json.JSONObject;
 
 public final class Main {
-    private static String required(String key) {
-        String value = System.getenv(key);
-        if (value == null || value.isBlank()) throw new IllegalArgumentException(key + " is required");
-        return value;
-    }
-
     public static void main(String[] args) {
         try {
             run();
@@ -27,7 +19,7 @@ public final class Main {
     }
 
     private static void run() throws Exception {
-        ReportConfig config = ReportConfig.fromEnvironment(System.getenv());
+        ReportConfig config = EnvironmentConfig.fromEnvironment(System.getenv());
         var skills = new SkillStore(List.of(Path.of("skills")));
         String[] requiredSkills = {
                 "k3s-health-check", "k3s-memory-usage-report", "workload-pods", "cluster-nodes",

@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.boundary;
 
 import java.io.InputStream;
 import java.io.IOException;
@@ -25,8 +25,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
-import net.blackteam.clusterguard.boundary.ClusterReadPort;
+import net.blackteam.clusterguard.control.HealthSnapshot;
 import net.blackteam.clusterguard.control.LogRedactor;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import net.blackteam.clusterguard.entity.LogCollection;
 import net.blackteam.clusterguard.entity.ReportConfig;
 import net.blackteam.clusterguard.entity.SuspiciousLog;
@@ -49,15 +50,15 @@ public final class Kubernetes implements ClusterReadPort {
 
     public record Resource(String name, String path) {}
     public static final List<Resource> RESOURCES = List.of(
-            new Resource("nodes", "/api/v1/nodes"),
-            new Resource("pods", "/api/v1/pods"),
-            new Resource("warningEvents", "/api/v1/events?fieldSelector=type%3DWarning"),
-            new Resource("nodeMetrics", "/apis/metrics.k8s.io/v1beta1/nodes"),
-            new Resource("podMetrics", "/apis/metrics.k8s.io/v1beta1/pods"),
-            new Resource("applications", "/apis/argoproj.io/v1alpha1/applications"),
-            new Resource("volumes", "/apis/longhorn.io/v1beta2/volumes"),
-            new Resource("snapshots", "/apis/longhorn.io/v1beta2/snapshots"),
-            new Resource("backups", "/apis/postgresql.cnpg.io/v1/backups"));
+            new Resource(HealthCategory.NODES.key(), "/api/v1/nodes"),
+            new Resource(HealthCategory.PODS.key(), "/api/v1/pods"),
+            new Resource(HealthCategory.WARNING_EVENTS.key(), "/api/v1/events?fieldSelector=type%3DWarning"),
+            new Resource(HealthCategory.NODE_METRICS.key(), "/apis/metrics.k8s.io/v1beta1/nodes"),
+            new Resource(HealthCategory.POD_METRICS.key(), "/apis/metrics.k8s.io/v1beta1/pods"),
+            new Resource(HealthCategory.APPLICATIONS.key(), "/apis/argoproj.io/v1alpha1/applications"),
+            new Resource(HealthCategory.VOLUMES.key(), "/apis/longhorn.io/v1beta2/volumes"),
+            new Resource(HealthCategory.SNAPSHOTS.key(), "/apis/longhorn.io/v1beta2/snapshots"),
+            new Resource(HealthCategory.BACKUPS.key(), "/apis/postgresql.cnpg.io/v1/backups"));
 
     Kubernetes(HttpClient client, URI base, String token) {
         this.client = client;
@@ -337,7 +338,7 @@ public final class Kubernetes implements ClusterReadPort {
         return result;
     }
 
-    static JSONObject project(String kind, JSONObject item) {
+    public static JSONObject project(String kind, JSONObject item) {
         var out = new JSONObject().put("metadata", fields(item.optJSONObject("metadata"),
                 "name", "namespace", "creationTimestamp"));
         var status = item.optJSONObject("status");

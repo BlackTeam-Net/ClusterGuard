@@ -6,6 +6,10 @@ collects a bounded Kubernetes snapshot, checks MinIO readiness, inspects
 bounded suspicious container-log excerpts from the last 24 hours, generates a
 Markdown report, sends it by SMTP, and exits. Boundary–Control–Entity
 separation is used for external ports, report orchestration, and domain data.
+All Java production and test sources live in `boundary`, `control`, or `entity`
+packages: adapters, configuration parsing, and the entrypoint are boundaries;
+report and snapshot policies are controls; configuration, result, and category
+values are entities.
 There is no model-controlled tool loop, shell, `exec`, remediation, Secret
 access, or external LLM fallback.
 

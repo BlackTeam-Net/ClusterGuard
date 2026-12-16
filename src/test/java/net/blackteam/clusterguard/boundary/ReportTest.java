@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.boundary;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.BufferedReader;
@@ -23,9 +23,6 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
-import net.blackteam.clusterguard.boundary.HttpMinioProbe;
-import net.blackteam.clusterguard.boundary.MailPort;
-import net.blackteam.clusterguard.boundary.MinioProbePort;
 import net.blackteam.clusterguard.control.DailyReport;
 import net.blackteam.clusterguard.control.LogRedactor;
 import net.blackteam.clusterguard.entity.MinioHealth;
@@ -91,18 +88,18 @@ final class ReportTest {
     }
 
     static ReportConfig config(int port, boolean localRouteConfirmed) {
-        return ReportConfig.fromEnvironment(environment(port, localRouteConfirmed));
+        return EnvironmentConfig.fromEnvironment(environment(port, localRouteConfirmed));
     }
 
     static void configValidation() {
         var env = environment(9000, false);
-        var config = ReportConfig.fromEnvironment(env);
+        var config = EnvironmentConfig.fromEnvironment(env);
         check(config.reportWindowHours() == 24 && config.longhornUtilizationThresholdPercent() == 80
                 && !config.localLogRouteConfirmed(), "safe defaults/window");
         check(config.logNamespaces().equals(java.util.Set.of("mailu", "ai")), "namespace allowlist");
         var wildcard = new HashMap<>(env);
         wildcard.put("LOG_NAMESPACE_ALLOWLIST", "*");
-        check(ReportConfig.fromEnvironment(wildcard).logNamespaces().equals(java.util.Set.of("*")),
+        check(EnvironmentConfig.fromEnvironment(wildcard).logNamespaces().equals(java.util.Set.of("*")),
                 "explicit all-namespace scope rejected");
         wildcard.put("LOG_NAMESPACE_ALLOWLIST", "*,mailu");
         expectInvalid(wildcard, "mixed wildcard namespace accepted");
@@ -128,7 +125,7 @@ final class ReportTest {
 
     static void expectInvalid(Map<String, String> env, String message) {
         try {
-            ReportConfig.fromEnvironment(env);
+            EnvironmentConfig.fromEnvironment(env);
             throw new AssertionError(message);
         } catch (IllegalArgumentException expected) {
             check(!expected.getMessage().contains(API_SECRET) && !expected.getMessage().contains(SMTP_SECRET),
@@ -262,7 +259,7 @@ final class ReportTest {
         check(deliveries.size() == 1 && deliveries.get(0).startsWith("ops@example.test\n"),
                 "normal report recipients or delivery missing");
 
-        var enabledConfig = ReportConfig.fromEnvironment(environment(port, true));
+        var enabledConfig = EnvironmentConfig.fromEnvironment(environment(port, true));
         var enabled = new DailyReport(cluster(fixture),
                 (endpoint, model, key, prompt, health, excerpts) -> {
                     capturedLogs.set(excerpts);
@@ -294,7 +291,7 @@ final class ReportTest {
         fixture.logMode().set(5);
         var allEnv = environment(port, false);
         allEnv.put("LOG_NAMESPACE_ALLOWLIST", "*");
-        var allNamespacesConfig = ReportConfig.fromEnvironment(allEnv);
+        var allNamespacesConfig = EnvironmentConfig.fromEnvironment(allEnv);
         var allNamespaces = cluster(fixture);
         allNamespaces.snapshot(allNamespacesConfig);
         var allLogs = allNamespaces.suspiciousLogs(allNamespacesConfig);
@@ -388,7 +385,7 @@ final class ReportTest {
             env.put("SMTP_PORT", Integer.toString(tls.getLocalPort()));
             env.put("SMTP_USERNAME", "test-user");
             env.put("SMTP_PASSWORD", SMTP_SECRET);
-            var config = ReportConfig.fromEnvironment(env);
+            var config = EnvironmentConfig.fromEnvironment(env);
             new net.blackteam.clusterguard.boundary.SmtpMailer().send(config, config.reportRecipients(),
                     "Cluster report safe", "# Safe markdown\nNo secrets.");
             serverThread.join(5000);

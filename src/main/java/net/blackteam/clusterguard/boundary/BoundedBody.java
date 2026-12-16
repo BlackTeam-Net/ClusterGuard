@@ -1,4 +1,4 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.boundary;
 
 import java.io.InputStream;
 import java.io.IOException;

@@ -1,15 +1,17 @@
-package net.blackteam.clusterguard;
+package net.blackteam.clusterguard.control;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import net.blackteam.clusterguard.boundary.Kubernetes;
+import net.blackteam.clusterguard.entity.HealthCategory;
 import airhacks.zsmith.json.JSONArray;
 import airhacks.zsmith.json.JSONObject;
 
-final class SnapshotTest {
-    static void run() {
+public final class SnapshotTest {
+    public static void run() {
         oversizedInventory();
         criticalOverflow();
         textBounds();
@@ -18,7 +20,7 @@ final class SnapshotTest {
 
     static Map<String, JSONObject> inventory() {
         var resources = new LinkedHashMap<String, JSONObject>();
-        for (var resource : Kubernetes.RESOURCES) resources.put(resource.name(), new JSONObject().put("items", new JSONArray()));
+        for (var category : HealthCategory.values()) resources.put(category.key(), new JSONObject().put("items", new JSONArray()));
         return resources;
     }
 
@@ -26,11 +28,11 @@ final class SnapshotTest {
         resources.get(category).getJSONArray("items").put(Kubernetes.project(category, raw));
     }
 
-    static JSONObject object(String name) {
+    public static JSONObject object(String name) {
         return new JSONObject().put("metadata", new JSONObject().put("name", name).put("namespace", "synthetic"));
     }
 
-    static JSONObject pod(String name, boolean ready) {
+    public static JSONObject pod(String name, boolean ready) {
         return object(name).put("status", new JSONObject().put("phase", "Running")
                 .put("conditions", new JSONArray().put(new JSONObject().put("type", "Ready").put("status", ready ? "True" : "False")))
                 .put("containerStatuses", new JSONArray().put(new JSONObject().put("name", "app")
@@ -42,7 +44,7 @@ final class SnapshotTest {
                 .put("usage", new JSONObject().put("memory", memory).put("cpu", cpu))));
     }
 
-    static JSONObject routine(String kind, String name) {
+    public static JSONObject routine(String kind, String name) {
         return switch (kind) {
             case "pods" -> pod(name, true);
             case "podMetrics" -> metrics(name, "1Mi", "50m");
