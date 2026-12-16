@@ -8,6 +8,11 @@ Markdown report and an HTML email presentation, sends them as SMTP
 `multipart/alternative` (UTF-8 plain-text Markdown followed by HTML), and exits.
 The MinIO alert has the same two formats. HTML is rendered from structured
 data, with untrusted text escaped, URLs omitted, and no remote assets, links, or scripts.
+Commentary supports paragraphs, headings, flat ordered/unordered lists, emphasis,
+bold and inline code; other Markdown is shown as text. UTC timestamps in the
+form `YYYY-MM-DDTHH:MM:SSZ` (optionally with up to three fractional digits)
+are retained in commentary when valid; other date/version-like text can still
+be redacted conservatively. Log redaction remains unchanged.
 Boundary–Control–Entity
 separation is used for external ports, report orchestration, and domain data.
 [Preview a synthetic daily email](examples/daily-report.html).

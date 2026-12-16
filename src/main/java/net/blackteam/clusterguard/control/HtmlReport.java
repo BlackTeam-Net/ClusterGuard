@@ -82,8 +82,7 @@ public final class HtmlReport {
         heading(html, "Model commentary");
         if (commentary.maskedOpaqueSpans() > 0)
             html.append("<p>Ambiguous identifier/token spans masked: ").append(commentary.maskedOpaqueSpans()).append(".</p>");
-        html.append("<p style=\"overflow-wrap:anywhere;white-space:pre-wrap;\">")
-                .append(displayText(commentary.text())).append("</p>")
+        html.append(CommentaryHtml.render(commentary.text()))
                 .append("<p style=\"border-top:1px solid #e2e8f0;padding-top:16px;color:#64748b;font-size:12px;\">")
                 .append("Read-only assessment. Incomplete collection, omitted details, unknown signals, or model commentary must be independently verified.</p>");
         String result = end(html);

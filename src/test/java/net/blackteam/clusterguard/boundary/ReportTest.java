@@ -530,8 +530,9 @@ final class ReportTest {
             env.put("SMTP_USERNAME", "test-user");
             env.put("SMTP_PASSWORD", SMTP_SECRET);
             var config = EnvironmentConfig.fromEnvironment(env);
+            String sampleHtml = HtmlReportTest.sample();
             new net.blackteam.clusterguard.boundary.SmtpMailer().send(config, config.reportRecipients(),
-                    "Cluster report safe", "# Safe markdown\nUnicode: č", "<html><body>Unicode: č</body></html>");
+                    "Cluster report safe", "# Safe markdown\nUnicode: č", sampleHtml);
             serverThread.join(5000);
             check(!serverThread.isAlive() && serverFailure.get() == null, "fake SMTP handshake failed");
             String message = received.get();
@@ -550,7 +551,8 @@ final class ReportTest {
                     StandardCharsets.UTF_8);
             String html = new String(Base64.getMimeDecoder().decode(parts[2].substring(parts[2].indexOf("\n\n") + 2)),
                     StandardCharsets.UTF_8);
-            check(plain.equals("# Safe markdown\nUnicode: č") && html.equals("<html><body>Unicode: č</body></html>"),
+            check(plain.equals("# Safe markdown\nUnicode: č") && html.equals(sampleHtml)
+                            && html.contains("<strong>Needs attention</strong>") && html.contains("<ol start=\"1\""),
                     "SMTP alternative body changed");
             check(!message.contains(SMTP_SECRET), "SMTP credential leaked into message");
             try {
