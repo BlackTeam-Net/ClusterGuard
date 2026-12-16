@@ -1,5 +1,9 @@
 package net.blackteam.clusterguard.control;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -30,6 +34,8 @@ public final class LogRedactor {
     private static final Pattern OPAQUE = Pattern.compile(
             "(?<![A-Za-z0-9._-])[A-Za-z0-9_+/=-]{28,}(?![A-Za-z0-9._-])");
     private static final Pattern COMMENTARY_OPAQUE = Pattern.compile("[A-Za-z0-9_+/=.-]{28,}");
+    private static final Pattern UTC_TIMESTAMP = Pattern.compile(
+            "(?<![A-Za-z0-9])\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z(?![A-Za-z0-9])");
 
     private LogRedactor() {}
 
@@ -63,10 +69,15 @@ public final class LogRedactor {
         text = SECRET_ASSIGNMENT.matcher(text).replaceAll("$1[REDACTED]");
         text = JWT.matcher(text).replaceAll("[REDACTED_TOKEN]");
         text = EMAIL.matcher(text).replaceAll("[REDACTED_EMAIL]");
-        text = IPV4.matcher(text).replaceAll("[REDACTED_IP]");
-        text = IPV6.matcher(text).replaceAll("[REDACTED_IP]");
-        text = PHONE.matcher(text).replaceAll("[REDACTED_PHONE]");
-        text = text.replaceAll("[\\p{Cntrl}&&[^\\t]]", " ").replaceAll("\\s+", " ").trim();
+        text = redactPii(text, IPV4, "[REDACTED_IP]", maskOpaque);
+        text = redactPii(text, IPV6, "[REDACTED_IP]", maskOpaque);
+        text = redactPii(text, PHONE, "[REDACTED_PHONE]", maskOpaque);
+        if (maskOpaque) {
+            text = text.replace("\r\n", "\n").replace('\r', '\n')
+                    .replaceAll("[\\p{Cntrl}&&[^\\t\\n]]", " ").replaceAll("[\\t ]+", " ").trim();
+        } else {
+            text = text.replaceAll("[\\p{Cntrl}&&[^\\t]]", " ").replaceAll("\\s+", " ").trim();
+        }
         if (!maskOpaque && OPAQUE.matcher(text).find()) {
             return new Result(null, Rejection.OPAQUE, 0);
         }
@@ -74,5 +85,37 @@ public final class LogRedactor {
         boolean truncated = text.length() > maxCharacters;
         if (truncated) text = text.substring(0, maxCharacters);
         return new Result(new Redacted(text, !text.equals(raw), truncated), null, maskedOpaqueSpans);
+    }
+
+    private static String redactPii(String text, Pattern pattern, String replacement, boolean preserveTimestamps) {
+        var timestamps = new ArrayList<int[]>();
+        if (preserveTimestamps) {
+            var matches = UTC_TIMESTAMP.matcher(text);
+            while (matches.find()) {
+                try {
+                    LocalDate.parse(matches.group().substring(0, 10));
+                    Instant.parse(matches.group());
+                    timestamps.add(new int[] {matches.start(), matches.end()});
+                } catch (DateTimeParseException ignored) {
+                    // Invalid timestamp-like text remains subject to PII filtering.
+                }
+            }
+        }
+        var matches = pattern.matcher(text);
+        var result = new StringBuilder();
+        int position = 0;
+        int timestampIndex = 0;
+        while (matches.find()) {
+            while (timestampIndex < timestamps.size() && timestamps.get(timestampIndex)[1] <= matches.start())
+                timestampIndex++;
+            boolean withinTimestamp = timestampIndex < timestamps.size()
+                    && matches.start() >= timestamps.get(timestampIndex)[0]
+                    && matches.end() <= timestamps.get(timestampIndex)[1];
+            if (!withinTimestamp) {
+                result.append(text, position, matches.start()).append(replacement);
+                position = matches.end();
+            }
+        }
+        return result.append(text, position, text.length()).toString();
     }
 }
