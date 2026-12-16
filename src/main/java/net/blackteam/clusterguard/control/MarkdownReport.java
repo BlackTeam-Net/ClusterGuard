@@ -36,7 +36,7 @@ public final class MarkdownReport {
         }
         report.append("\n## MinIO readiness\n\n")
                 .append("- Status: **").append(minio.state().name()).append("**\n")
-                .append("- Observation: ").append(escapeMarkdown(minio.detail(), config.sensitiveValues(), logs)).append("\n\n")
+                .append("- Observation: ").append(escapeMarkdown(minio.detail(), config.sensitiveValues(), logs, config.reportMaxBytes())).append("\n\n")
                 .append("## Suspicious logs (last 24 hours)\n\n")
                 .append(logs.markdownSummary()).append('\n');
         if (config.localLogRouteConfirmed()) {
@@ -45,7 +45,7 @@ public final class MarkdownReport {
             report.append("Suspicious excerpts were not sent to LiteLLM because local model routing is not confirmed.\n\n");
         }
         report.append("## Model commentary\n\n")
-                .append(escapeMarkdown(assessment, config.sensitiveValues(), logs))
+                .append(escapeMarkdown(assessment, config.sensitiveValues(), logs, config.reportMaxBytes()))
                 .append("\n\n---\n\n")
                 .append("Read-only assessment. Incomplete collection, omitted details, unknown signals, or model commentary must be independently verified.");
         String result = report.toString();
@@ -54,13 +54,15 @@ public final class MarkdownReport {
         return result;
     }
 
-    private static String escapeMarkdown(String text, List<String> secrets, LogCollection logs) {
+    private static String escapeMarkdown(String text, List<String> secrets, LogCollection logs, int maxCharacters) {
         String withoutExcerpts = text.replace(logs.modelEvidence(), "[log evidence omitted]");
         for (var log : logs.excerpts()) {
             if (!log.excerpt().isEmpty()) withoutExcerpts = withoutExcerpts.replace(log.excerpt(), "[log excerpt omitted]");
         }
-        var safe = LogRedactor.redact(withoutExcerpts, secrets);
-        if (safe.isEmpty()) return "[Model commentary omitted by safety filter]";
+        var safe = LogRedactor.redact(withoutExcerpts, secrets, maxCharacters);
+        if (safe.isEmpty()) throw new IllegalStateException("Model commentary rejected by safety filter; no report sent");
+        if (safe.get().truncated())
+            throw new IllegalStateException("Model commentary exceeds the safe report text limit; no report sent");
         StringBuilder escaped = new StringBuilder();
         for (int i = 0; i < safe.get().text().length(); i++) {
             char character = safe.get().text().charAt(i);
@@ -73,7 +75,6 @@ public final class MarkdownReport {
                 default -> escaped.append(character);
             }
         }
-        if (safe.get().truncated()) escaped.append("\n[Commentary truncated]");
         return escaped.toString();
     }
 }
