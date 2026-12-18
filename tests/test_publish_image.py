@@ -122,7 +122,9 @@ test -f "$file"
                 self.assertNotIn("/kaniko/executor", calls)
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"tag sha-{sha}", result.stdout)
+                self.assertIn(f"--destination=git.int.blackteam.net/blackteam.net/clusterguard:sha-{sha}", calls)
+                self.assertIn("--destination=git.int.blackteam.net/blackteam.net/clusterguard:main", calls)
+                self.assertIn(f"tags sha-{sha} and main", result.stdout)
                 self.assertIn("@sha256:", result.stdout)
 
 

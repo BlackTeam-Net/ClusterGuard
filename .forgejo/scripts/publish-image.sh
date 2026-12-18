@@ -119,11 +119,12 @@ unset auth REGISTRY_USERNAME REGISTRY_TOKEN
 
 image="git.int.blackteam.net/blackteam.net/clusterguard"
 kube exec "$pod" -- /kaniko/executor --context=dir:///workspace --dockerfile=/workspace/Dockerfile \
-    "--destination=$image:sha-$GITHUB_SHA" "--label=org.opencontainers.image.revision=$GITHUB_SHA" \
+    "--destination=$image:sha-$GITHUB_SHA" "--destination=$image:main" \
+    "--label=org.opencontainers.image.revision=$GITHUB_SHA" \
     --digest-file=/workspace/image-digest
 digest=$(kube exec "$pod" -- /busybox/cat /workspace/image-digest)
 case "$digest" in sha256:*) ;; *) echo "Invalid image digest" >&2; exit 1;; esac
 hex=${digest#sha256:}
 case "$hex" in *[!0-9a-f]*|'') echo "Invalid image digest" >&2; exit 1;; esac
 test "${#hex}" -eq 64
-echo "Published $image@$digest (tag sha-$GITHUB_SHA)"
+echo "Published $image@$digest (tags sha-$GITHUB_SHA and main)"

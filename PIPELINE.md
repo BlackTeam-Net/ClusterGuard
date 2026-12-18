@@ -6,10 +6,13 @@ short-lived Forgejo repository token, then creates a temporary Kaniko pod in
 
 ```
 git.int.blackteam.net/blackteam.net/clusterguard:sha-<full-commit-sha>
+git.int.blackteam.net/blackteam.net/clusterguard:main
 ```
 
 The job prints the pushed `git.int.blackteam.net/blackteam.net/clusterguard@sha256:...`
-reference. Use that digest in GitOps, not a mutable tag. Forgejo does not
+reference. GitOps tracks the `main` tag with a pinned digest so Renovate can
+propose updates; verify each proposed digest and its source commit before
+merging. Forgejo does not
 guarantee tag immutability here: a rebuild or another publisher could overwrite
 the commit tag. The digest is content-addressed. The workflow does not modify
 GitOps or deploy workloads.
